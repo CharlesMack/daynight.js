@@ -1,5 +1,5 @@
-/*! daynight.js v1.0.0 | 3D for the web: a WebGL2 deferred renderer, scene graph, controls, picking, spatial audio,
- *  physics, glTF models and self-repairing saves in one script. https://sayuptalk.com/games/dn/
+/*! daynight.js v1.3.0 | 3D for the web: a WebGL2 deferred renderer, scene graph, controls, picking, spatial audio,
+ *  physics, fluids and swarms, a character controller, glTF models, video screens and self-repairing saves in one script. https://sayuptalk.com/games/dn/
  *  MIT License | Copyright (c) 2026 Golden Era Holdings / SayUp Talk
  */
 (function (root) {
@@ -226,9 +226,15 @@ void main(){
 GL_SK.ft=`#version 300 es
 precision highp float;
 in vec3 vN; flat in vec3 vC; flat in vec4 vA; in vec2 vUV; uniform sampler2D uTex;
-layout(location=0) out vec4 o0; layout(location=1) out vec4 o1; layout(location=2) out vec4 o2;
+layout(location=0) out vec4 o0; layout(location=1) out uvec4 o1;
+// compact G-buffer, 16 bytes a pixel with depth (was 32): o0 RGBA8 = albedo + emissive; o1 RGBA16UI = 12+12-bit octahedral normal with the 8-bit
+// specular split across their low bits, the object id (16 bits), and material code (10 bits) + texture id (6 bits)
+vec2 octE(vec3 n){ n /= abs(n.x) + abs(n.y) + abs(n.z); vec2 p = n.z >= 0. ? n.xy : (1. - abs(n.yx)) * vec2(n.x >= 0. ? 1. : -1., n.y >= 0. ? 1. : -1.); return p * .5 + .5; }
+uvec4 gbP(vec3 vn, vec4 a){ float nl = dot(vn, vn); vec3 n = nl > 1e-12 ? vn * inversesqrt(nl) : vec3(0., 1., 0.); uvec2 o = uvec2(round(clamp(octE(n), 0., 1.) * 4095.));
+  uint s = uint(clamp(round(mod(a.w, 2.) * 127.5), 0., 255.));
+  return uvec4((o.x << 4u) | (s >> 4u), (o.y << 4u) | (s & 15u), uint(int(round(a.x)) & 0xFFFF), (uint(clamp(floor(a.w * .5), 0., 1023.)) << 6u) | uint(int(round(a.y)) & 63)); }
 void main(){ vec4 tc = texture(uTex, vUV); if(tc.a < .4) discard;
-  o0 = vec4(vC / 255. * tc.rgb, vA.z); float nl = dot(vN, vN); o1 = vec4(nl > 1e-12 ? vN * inversesqrt(nl) : vec3(0., 1., 0.), mod(vA.w, 2.)); o2 = vec4(vA.x, vA.y, floor(vA.w * .5), 1.); }`;
+  o0 = vec4(vC / 255. * tc.rgb, vA.z); o1 = gbP(vN, vA); }`;
 // ---- KTX2 container: header, level index, GPU-compressed or raw RGBA8 levels. sRGB formats upload as their UNORM twins: the engine keeps colours as stored values.
 // Basis Universal (BasisLZ/UASTC) and Zstandard need a transcoder: set R.basis = (buffer) => {vk, w, h, levels: [Uint8Array...]} to plug one in.
 const KTX_VK={37:[0x8058,'',0],43:[0x8058,'',0],131:[0x83F0,'WEBGL_compressed_texture_s3tc',8],132:[0x83F0,'WEBGL_compressed_texture_s3tc',8],133:[0x83F1,'WEBGL_compressed_texture_s3tc',8],134:[0x83F1,'WEBGL_compressed_texture_s3tc',8],
@@ -298,12 +304,16 @@ void main(){ vec3 n; gl_Position = uLVP * vec4(capP(aP, aN, iPA, iPB, n), 1.); }
   gf: `#version 300 es
 precision highp float;
 in vec3 vN; flat in vec3 vC; flat in vec4 vA;
-layout(location=0) out vec4 o0; layout(location=1) out vec4 o1; layout(location=2) out vec4 o2;
+layout(location=0) out vec4 o0; layout(location=1) out uvec4 o1;
+// compact G-buffer, 16 bytes a pixel with depth (was 32): o0 RGBA8 = albedo + emissive; o1 RGBA16UI = 12+12-bit octahedral normal with the 8-bit
+// specular split across their low bits, the object id (16 bits), and material code (10 bits) + texture id (6 bits)
+vec2 octE(vec3 n){ n /= abs(n.x) + abs(n.y) + abs(n.z); vec2 p = n.z >= 0. ? n.xy : (1. - abs(n.yx)) * vec2(n.x >= 0. ? 1. : -1., n.y >= 0. ? 1. : -1.); return p * .5 + .5; }
+uvec4 gbP(vec3 vn, vec4 a){ float nl = dot(vn, vn); vec3 n = nl > 1e-12 ? vn * inversesqrt(nl) : vec3(0., 1., 0.); uvec2 o = uvec2(round(clamp(octE(n), 0., 1.) * 4095.));
+  uint s = uint(clamp(round(mod(a.w, 2.) * 127.5), 0., 255.));
+  return uvec4((o.x << 4u) | (s >> 4u), (o.y << 4u) | (s & 15u), uint(int(round(a.x)) & 0xFFFF), (uint(clamp(floor(a.w * .5), 0., 1023.)) << 6u) | uint(int(round(a.y)) & 63)); }
 void main(){
   o0 = vec4(vC / 255., vA.z);
-  float nl = dot(vN, vN);
-  o1 = vec4(nl > 1e-12 ? vN * inversesqrt(nl) : vec3(0., 1., 0.), mod(vA.w, 2.));
-  o2 = vec4(vA.x, vA.y, floor(vA.w * .5), 1.);
+  o1 = gbP(vN, vA);
 }`,
   sv: `#version 300 es
 precision highp float; layout(location=0) in vec3 aP; uniform mat4 uLVP;
@@ -317,7 +327,11 @@ void main(){
 }`,
   qf: `#version 300 es
 precision highp float; precision highp sampler2DShadow; precision highp sampler2DArray;
-uniform sampler2D uA; uniform sampler2D uN; uniform sampler2D uI; uniform sampler2D uD;
+uniform sampler2D uA; uniform highp usampler2D uM; uniform sampler2D uD;
+// unpack the compact G-buffer (see gbP)
+vec3 octD(vec2 f){ f = f * 2. - 1.; vec3 n = vec3(f, 1. - abs(f.x) - abs(f.y)); float t = max(-n.z, 0.); n.x += n.x >= 0. ? -t : t; n.y += n.y >= 0. ? -t : t; return normalize(n); }
+void gbU(ivec2 ip, out vec3 n, out float sp, out uint id, out int tx, out float mc){ uvec4 m = texelFetch(uM, ip, 0);
+  n = octD(vec2(m.x >> 4u, m.y >> 4u) / 4095.); sp = float(((m.x & 15u) << 4u) | (m.y & 15u)) / 127.5; id = m.z; tx = int(m.w & 63u); mc = float(m.w >> 6u); }
 uniform sampler2DShadow uSh; uniform sampler2DArray uAtlas;
 uniform float uQ; uniform vec2 uRes; uniform vec4 uCam; uniform vec4 uRot; uniform float uF;
 uniform vec2 uAD; uniform float uFog; uniform float uHF; uniform float uAO; uniform float uTM;
@@ -325,9 +339,10 @@ uniform float uDS; uniform float uTh; uniform float uShOn; uniform float uShT;
 uniform vec3 uLT; uniform vec3 uSky0; uniform vec3 uSky1; uniform vec3 uOut;
 uniform int uLN; uniform vec4 uLP[8]; uniform vec4 uLC[8]; uniform mat4 uLVP;
 uniform float uHQ, uFogD, uOutA, uCloud, uStar, uWet; uniform vec3 uSunC, uAmbS, uAmbG, uFogC;
-// clustered lights (cinematic path): every light lives in uLD (2 texels: position+radius, colour+intensity); the screen is cut into
-// uTS-pixel tiles and uLTl holds each tile's list (slot 0 = count, then up to 31 light indices, 4 per texel, 8 texels per tile)
-uniform highp sampler2D uLD; uniform highp sampler2D uLTl; uniform int uTS;
+// clustered lights (cinematic path): every light lives in uLD (2 texels: position+radius, colour+intensity). The view is cut into
+// clusters (froxels): uTS-pixel tiles across, uNZ exponential depth slices deep. uCG holds one uint per cluster (offset << 8 | count)
+// into uCI, a flat list of 8-bit light indices (512 per row). A pixel only loops over the lights whose sphere reaches its depth slice.
+uniform highp sampler2D uLD; uniform highp usampler2D uCG; uniform highp usampler2D uCI; uniform int uTS, uTY, uNZ; uniform vec2 uCZ;
 // cascaded shadow maps: three depth layers, each fitted to a slice of the view frustum; uCSp = far edge of each slice (view depth), w = on
 uniform highp sampler2DArrayShadow uShA; uniform mat4 uCV[3]; uniform vec4 uCSp; uniform vec3 uCTx; uniform float uCSz;
 // image-based lighting: prefiltered environment (roughness per mip), split-sum BRDF table, 9 spherical-harmonic irradiance terms, optional box parallax
@@ -338,8 +353,10 @@ vec3 shIrr(vec3 n){ return max(vec3(0.), uSH[0] * .282095 + uSH[1] * .488603 * n
 vec3 envP(vec3 wp, vec3 r, float ro){ vec3 d = r; if(uPbBox > .5){ vec3 i1 = (uPbMax - wp) / r, i2 = (uPbMin - wp) / r, fa = max(i1, i2); float t = min(min(fa.x, fa.y), fa.z); if(t > 0.) d = wp + r * t - uPbPos; }
   return textureLod(uEnv, d, ro * uIbl.z).rgb; }
 
-int tileN(ivec2 ip){ ivec2 t = ip / uTS; return int(texelFetch(uLTl, ivec2(t.x * 8, t.y), 0).x); }
-void tileL(ivec2 ip, int s, out vec4 P, out vec4 C){ ivec2 t = ip / uTS; vec4 v = texelFetch(uLTl, ivec2(t.x * 8 + s / 4, t.y), 0); int li = int(v[s & 3] + .5);
+int cOff;
+int tileN(ivec2 ip, float z){ ivec2 t = ip / uTS; int sl = z <= uCZ.x ? 0 : min(uNZ - 1, int(log(z / uCZ.x) * uCZ.y));
+  uint g = texelFetch(uCG, ivec2(t.x, t.y + sl * uTY), 0).r; cOff = int(g >> 8u); return int(g & 255u); }
+void tileL(int s, out vec4 P, out vec4 C){ int q = cOff + s; int li = int(texelFetch(uCI, ivec2(q & 511, q >> 9), 0).r);
   P = texelFetch(uLD, ivec2(li * 2, 0), 0); C = texelFetch(uLD, ivec2(li * 2 + 1, 0), 0); }
 
 const float NR = .1, FR = 600.;
@@ -358,7 +375,9 @@ float lin(float d){ return 2. * NR * FR / ((FR + NR) - (d * 2. - 1.) * (FR - NR)
 float shC(int c, vec3 wp, vec3 n, float ndl, float by){ float tx = c == 0 ? uCTx.x : c == 1 ? uCTx.y : uCTx.z;
   vec4 lp = uCV[c] * vec4(wp + n * tx * 1.6, 1.); vec3 sc = lp.xyz / lp.w * .5 + .5; if(sc.x < 0. || sc.x > 1. || sc.y < 0. || sc.y > 1. || sc.z > 1.) return 1.;
   float bias = .00025 + .0009 * (1. - clamp(ndl, 0., 1.)), s2 = 0., ang = (by - .5) * 6.28318, ca = cos(ang), sa = sin(ang);
-  for(int k = 0; k < 8; k++){ vec2 rp = vec2(POIS[k].x * ca - POIS[k].y * sa, POIS[k].x * sa + POIS[k].y * ca); s2 += texture(uShA, vec4(sc.xy + rp * 1.7 / uCSz, float(c), sc.z - bias)); }
+  // four spread taps first: when all four agree (fully lit or fully in shadow) the pixel is not in a penumbra, so skip the other four
+  for(int k = 0; k < 8; k++){ if(k == 4 && (s2 > 3.999 || s2 < .001)) return s2 * .25;
+    vec2 rp = vec2(POIS[k].x * ca - POIS[k].y * sa, POIS[k].x * sa + POIS[k].y * ca); s2 += texture(uShA, vec4(sc.xy + rp * 1.7 / uCSz, float(c), sc.z - bias)); }
   return s2 * .125; }
 float shCSM(vec3 wp, vec3 n, float z, float ndl, float by){ if(z > uCSp.z) return 1.; int c = z < uCSp.x ? 0 : z < uCSp.y ? 1 : 2;
   float e = c == 0 ? uCSp.x : c == 1 ? uCSp.y : uCSp.z, st = c == 0 ? 0. : c == 1 ? uCSp.x : uCSp.y, s0 = shC(c, wp, n, ndl, by), bl = smoothstep(e - (e - st) * .15, e, z);
@@ -441,13 +460,14 @@ vec3 skyHQ(vec3 dir){
 vec4 shadeHQ(ivec2 ip, ivec2 mx, float d, vec2 nd, float by){
   vec3 dir = rayDir(nd);
   if(d >= .99999) return vec4(skyHQ(dir), 1.);
-  vec4 a = texelFetch(uA, ip, 0), nn = texelFetch(uN, ip, 0), ii = texelFetch(uI, ip, 0);
-  vec3 n = normalize(nn.xyz); float em = a.a, sp = nn.w, id = ii.x, z = lin(d); int tx = int(ii.y + .5), th = max(1, int(uTh));
+  vec4 a = texelFetch(uA, ip, 0); vec3 n; float sp, mc; uint id; int tx; gbU(ip, n, sp, id, tx, mc);
+  float em = a.a, z = lin(d); int th = max(1, int(uTh));
   float edge = 0.;
-  for(int k = 0; k < 4; k++){
+  // outlines fade out by 80 m and can be switched off: skip the four neighbour reads where they cannot show
+  if(uOutA > 0. && z < 80.) for(int k = 0; k < 4; k++){
     ivec2 o = k == 0 ? ivec2(th, 0) : k == 1 ? ivec2(-th, 0) : k == 2 ? ivec2(0, th) : ivec2(0, -th);
     ivec2 q = clamp(ip + o, ivec2(0), mx);
-    if(abs(texelFetch(uI, q, 0).x - id) > .5 && z <= lin(texelFetch(uD, q, 0).r) + .25) edge = 1.;
+    if(texelFetch(uM, q, 0).z != id && z <= lin(texelFetch(uD, q, 0).r) + .25) edge = 1.;
   }
   edge *= (1. - smoothstep(20., 80., z)) * uOutA;
   float x1 = nd.x * z / (2. * uF / uRes.x), y1 = nd.y * z / (2. * uF / uRes.y), z1 = z * uRot.z + y1 * uRot.w;
@@ -470,8 +490,9 @@ vec4 shadeHQ(ivec2 ip, ivec2 mx, float d, vec2 nd, float by){
     else if(uShOn > .5 && ndl > 0.){
       float bias = max(.0008, .0032 * (1. - clamp(ndl, 0., 1.)));
       vec4 lp = uLVP * vec4(wp + n * .07, 1.); vec3 sc = lp.xyz / lp.w * .5 + .5; float s2 = 0., ang = (by - .5) * 6.28318, ca = cos(ang), sa = sin(ang);
-      for(int k = 0; k < 8; k++){ vec2 rp = vec2(POIS[k].x * ca - POIS[k].y * sa, POIS[k].x * sa + POIS[k].y * ca); s2 += texture(uSh, vec3(sc.xy + rp * uShT * 1.4, sc.z - bias)); }
-      sh = (sc.x < 0. || sc.x > 1. || sc.y < 0. || sc.y > 1.) ? 1. : s2 * .125;
+      float nt = 8.; for(int k = 0; k < 8; k++){ if(k == 4 && (s2 > 3.999 || s2 < .001)){ nt = 4.; break; }
+        vec2 rp = vec2(POIS[k].x * ca - POIS[k].y * sa, POIS[k].x * sa + POIS[k].y * ca); s2 += texture(uSh, vec3(sc.xy + rp * uShT * 1.4, sc.z - bias)); }
+      sh = (sc.x < 0. || sc.x > 1. || sc.y < 0. || sc.y > 1.) ? 1. : s2 / nt;
     }
     float dl = skin ? max((ndl + .42) / 1.42, 0.) : max(ndl, 0.);
     vec3 amb = mix(uAmbG, uAmbS, n.y * .5 + .5); if(uIbl.x > 0.) amb = mix(amb, shIrr(n), uIbl.y);
@@ -479,8 +500,10 @@ vec4 shadeHQ(ivec2 ip, ivec2 mx, float d, vec2 nd, float by){
     if(skin) L += uSunC * vec3(.5, .14, .07) * (smoothstep(-.45, .1, ndl) - smoothstep(.1, .6, ndl)) * uAD.y * mix(.5, 1., sh);
     // light passing through thin skin (ears, fingers, nose) when the sun is behind it
     if(skin) L += uSunC * vec3(.95, .3, .15) * pow(max(0., dot(-V, uLT)), 6.) * .35 * mix(.4, 1., sh) * uAD.y;
-    vec3 spec = vec3(0.); int tn = tileN(ip);
-    for(int s = 1; s < 32; s++){ if(s > tn) break; vec4 LP, LC; tileL(ip, s, LP, LC); vec3 Lv = LP.xyz - wp; float dd = length(Lv), rad = max(LP.w, .001);
+    vec3 spec = vec3(0.); int tn = tileN(ip, z);
+    // the stylised path below is only used by non-PBR surfaces: PBR pixels skip its light loop instead of computing it and throwing it away
+    if(mc <= .5){
+    for(int s = 0; s < 128; s++){ if(s >= tn) break; vec4 LP, LC; tileL(s, LP, LC); vec3 Lv = LP.xyz - wp; float dd = length(Lv), rad = max(LP.w, .001);
       if(dd < rad){ float f = clamp(1. - dd / rad, 0., 1.), at = f * f / (1. + dd * dd * .06); vec3 l = Lv / max(dd, .0001);
         float nl = dot(n, l); L += LC.rgb * at * LC.w * (skin ? max(0., (nl + .45) / 1.45) + .1 * (1. - abs(nl)) : max(0., nl) * .85 + .15) * 1.6;
         if(eye) spec += LC.rgb * LC.w * at * pow(max(0., dot(reflect(-V, n), l)), 260.) * 3.;
@@ -491,17 +514,17 @@ vec4 shadeHQ(ivec2 ip, ivec2 mx, float d, vec2 nd, float by){
     if(eye){ vec3 rr = reflect(-V, n); vec3 hD = normalize(uLT + V);
       spec += uSunC * pow(max(0., dot(n, hD)), 500.) * 4. * sh + smoothstep(.965, .985, dot(rr, normalize(V + vec3(.25, .75, 0.)))) * (uAmbS * .8 + .35); }
     if(wet > 0.){ vec3 rr = reflect(-V, n); vec3 gl2 = vec3(0.);
-      for(int s = 1; s < 32; s++){ if(s > tn) break; vec4 LP, LC; tileL(ip, s, LP, LC); vec3 Lv = LP.xyz - wp; float dd = length(Lv); vec3 l = Lv / max(dd, .0001); vec3 q = rr - l; q.y *= .22;
+      for(int s = 0; s < 128; s++){ if(s >= tn) break; vec4 LP, LC; tileL(s, LP, LC); vec3 Lv = LP.xyz - wp; float dd = length(Lv); vec3 l = Lv / max(dd, .0001); vec3 q = rr - l; q.y *= .22;
         gl2 += LC.rgb * LC.w * exp(-dot(q, q) * 55.) * 2.2 / (1. + dd * .07); }
       spec += (gl2 + mix(uAmbG, uAmbS, .85) * .16 * pow(1. - max(0., dot(n, V)), 2.)) * wet; }
-    float mc = ii.z;
+    }
     if(mc > .5){
       float cc = mc - 1., ro = clamp(mod(cc, 16.) / 15., .05, 1.), me = mod(floor(cc / 16.), 16.) / 15., co = floor(cc / 256.);
       ro = mix(ro, .1, wet);
       vec3 F0 = mix(vec3(.04), alb, me), dC = alb * (1. - me);
       float NoV = max(dot(n, V), 1e-3);
       vec3 Lo = brdf(n, V, uLT, F0, ro, dC) * uSunC * uAD.y * sh;
-      for(int s = 1; s < 32; s++){ if(s > tn) break; vec4 LP, LC; tileL(ip, s, LP, LC); vec3 Lv = LP.xyz - wp; float dd = length(Lv), rad = max(LP.w, .001);
+      for(int s = 0; s < 128; s++){ if(s >= tn) break; vec4 LP, LC; tileL(s, LP, LC); vec3 Lv = LP.xyz - wp; float dd = length(Lv), rad = max(LP.w, .001);
         if(dd < rad){ float f = clamp(1. - dd / rad, 0., 1.), at = f * f / (1. + dd * dd * .06); Lo += brdf(n, V, Lv / max(dd, 1e-4), F0, ro, dC) * LC.rgb * LC.w * at * 1.6; } }
       vec3 Rr = reflect(-V, n);
       vec3 Fa = F0 + (max(vec3(1. - ro), F0) - F0) * pow(1. - NoV, 5.);
@@ -538,18 +561,17 @@ void main(){
     return;
   }
 
-  vec4 a = texelFetch(uA, ip, 0), nn = texelFetch(uN, ip, 0), ii = texelFetch(uI, ip, 0);
-  vec3 col = a.rgb * 255., n = normalize(nn.xyz);
-  float em = a.a, sp = nn.w, id = ii.x, z = lin(d);
-  int tx = int(ii.y + .5);
+  vec4 a = texelFetch(uA, ip, 0); vec3 n; float sp, mc; uint id; int tx; gbU(ip, n, sp, id, tx, mc);
+  vec3 col = a.rgb * 255.;
+  float em = a.a, z = lin(d);
 
   // Crisp silhouette & crease outlines
   vec2 offs[4] = vec2[4](vec2(uTh,0.), vec2(-uTh,0.), vec2(0.,uTh), vec2(0.,-uTh));
   for(int k = 0; k < 4; k++){
     ivec2 q = clamp(ip + ivec2(offs[k]), ivec2(0), mx);
-    vec4 qi = texelFetch(uI, q, 0);
+    uint qi = texelFetch(uM, q, 0).z;
     float qz = lin(texelFetch(uD, q, 0).r);
-    if(abs(qi.x - id) > .5 && z <= qz + .25){ oc = vec4(uOut / 255., 1.); return; }
+    if(qi != id && z <= qz + .25){ oc = vec4(uOut / 255., 1.); return; }
   }
 
   float x1 = nd.x * z / (2. * uF / uRes.x);
@@ -827,9 +849,9 @@ function R3GL(g,W,H,opt){
  const settle=()=>{for(const [p,vs,fs] of PEND.splice(0)){if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error(gl.getShaderInfoLog(vs)||gl.getShaderInfoLog(fs)||gl.getProgramInfoLog(p))}};
  const pG=prog(GL_SH.gv,GL_SH.gf),pGI=prog(GL_SH.gvi,GL_SH.gf),pGC=prog(GL_SH.gvc,GL_SH.gf),pS=prog(GL_SH.sv,GL_SH.sf),pSI=prog(GL_SH.svi,GL_SH.sf),pSC=prog(GL_SH.svc,GL_SH.sf),pQ=prog(GL_SH.qv,GL_SH.qf),U=(p,n)=>gl.getUniformLocation(p,n);
  const tex2=(ifmt,fmt,type,tw,th,filt)=>{const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.texImage2D(gl.TEXTURE_2D,0,ifmt,tw,th,0,fmt,type,null);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,filt);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,filt);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);return t};
- const tA=tex2(gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,w,h,gl.NEAREST),tN=tex2(gl.RGBA16F,gl.RGBA,gl.HALF_FLOAT,w,h,gl.NEAREST),tI=tex2(gl.RGBA32F,gl.RGBA,gl.FLOAT,w,h,gl.NEAREST),tD=tex2(gl.DEPTH_COMPONENT24,gl.DEPTH_COMPONENT,gl.UNSIGNED_INT,w,h,gl.NEAREST);
+ const tA=tex2(gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,w,h,gl.NEAREST),tM=tex2(gl.RGBA16UI,gl.RGBA_INTEGER,gl.UNSIGNED_SHORT,w,h,gl.NEAREST),tD=tex2(gl.DEPTH_COMPONENT24,gl.DEPTH_COMPONENT,gl.UNSIGNED_INT,w,h,gl.NEAREST);
  const SM=sc>2.5?4096:2048,tS=tex2(gl.DEPTH_COMPONENT24,gl.DEPTH_COMPONENT,gl.UNSIGNED_INT,SM,SM,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_COMPARE_MODE,gl.COMPARE_REF_TO_TEXTURE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_COMPARE_FUNC,gl.LEQUAL);
- const fG=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,fG);[tA,tN,tI].forEach((t,i)=>gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0+i,gl.TEXTURE_2D,t,0));gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,tD,0);gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.COLOR_ATTACHMENT1,gl.COLOR_ATTACHMENT2]);
+ const fG=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,fG);[tA,tM].forEach((t,i)=>gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0+i,gl.TEXTURE_2D,t,0));gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,tD,0);gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.COLOR_ATTACHMENT1]);
  if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw new Error('G-buffer incomplete');
  const fS=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,fS);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,tS,0);gl.drawBuffers([gl.NONE]);gl.readBuffer(gl.NONE);
  if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw new Error('shadow map incomplete');
@@ -871,8 +893,10 @@ function R3GL(g,W,H,opt){
    gl.drawArrays(gl.TRIANGLES,0,M.vc)}gl.activeTexture(gl.TEXTURE0);resetGS()};
  let fN=0;
  // ---- clustered lights: up to 128 per frame. Each frame the CPU bins every light's screen-space bounds into 32-pixel tiles (31 lights per tile).
- const MAXL=128,TSZ=32,TX=Math.ceil(w/TSZ),TY=Math.ceil(h/TSZ),LDd=new Float32Array(MAXL*8),LTd=new Float32Array(TX*8*TY*4),LTc=new Uint8Array(TX*TY),
-  tLD=tex2(gl.RGBA32F,gl.RGBA,gl.FLOAT,MAXL*2,1,gl.NEAREST),tLT=tex2(gl.RGBA32F,gl.RGBA,gl.FLOAT,TX*8,TY,gl.NEAREST);
+ // light clusters: TSZ-pixel tiles x NZ depth slices, exponential from ZN to ZF (slice = ln(z/ZN) * ZK); index list CIW x CIH bytes
+ const MAXL=128,TSZ=w>1600?64:32,TX=Math.ceil(w/TSZ),TY=Math.ceil(h/TSZ),NZ=16,ZN=.5,ZK=NZ/Math.log(600/ZN),NC=TX*TY*NZ,CIW=512,CIH=128,
+  LDd=new Float32Array(MAXL*8),CGd=new Uint32Array(NC),CCn=new Uint16Array(NC),CId=new Uint8Array(CIW*CIH),LB=new Int16Array(MAXL*6),
+  tLD=tex2(gl.RGBA32F,gl.RGBA,gl.FLOAT,MAXL*2,1,gl.NEAREST),tCG=tex2(gl.R32UI,gl.RED_INTEGER,gl.UNSIGNED_INT,TX,TY*NZ,gl.NEAREST),tCI=tex2(gl.R8UI,gl.RED_INTEGER,gl.UNSIGNED_BYTE,CIW,CIH,gl.NEAREST);
  // ---- cascaded shadow maps (cinematic mode): three 2048 layers, each a bounding sphere of one frustum slice, snapped to whole texels so edges do not shimmer
  const NCS=3,SMC=sc>2?2048:1536;let CS=null;const csmInit=()=>{if(CS)return CS;const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D_ARRAY,t);gl.texImage3D(gl.TEXTURE_2D_ARRAY,0,gl.DEPTH_COMPONENT24,SMC,SMC,NCS,0,gl.DEPTH_COMPONENT,gl.UNSIGNED_INT,null);
   [[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE],[gl.TEXTURE_COMPARE_MODE,gl.COMPARE_REF_TO_TEXTURE],[gl.TEXTURE_COMPARE_FUNC,gl.LEQUAL]].forEach(([k,v])=>gl.texParameteri(gl.TEXTURE_2D_ARRAY,k,v));
@@ -918,12 +942,22 @@ function R3GL(g,W,H,opt){
     const Yb=[.282095,.488603*Y,.488603*Z,.488603*X,1.092548*X*Y,1.092548*Y*Z,.315392*(3*Z*Z-1),1.092548*X*Z,.546274*(X*X-Y*Y)];for(let k=0;k<9;k++)for(let ch=0;ch<3;ch++)c[k*3+ch]+=px[o+ch]*Yb[k]*dw;wsum+=dw}}
   const A=[1,2/3,2/3,2/3,1/4,1/4,1/4,1/4,1/4],sc0=4*Math.PI/wsum;for(let k=0;k<27;k++)I.sh[k]=c[k]*sc0*A[Math.floor(k/3)];
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.enable(gl.DEPTH_TEST);I.n++;R.stats.probes=I.n};
- const binLights=()=>{LTd.fill(0);LTc.fill(0);let over=0;for(let i=0;i<lt.length;i++){const L=lt[i],o=i*8;LDd[o]=L[0];LDd[o+1]=L[1];LDd[o+2]=L[2];LDd[o+3]=L[6];LDd[o+4]=L[3];LDd[o+5]=L[4];LDd[o+6]=L[5];LDd[o+7]=L[7];
+ const zsl=z=>z<=ZN?0:Math.min(NZ-1,Math.floor(Math.log(z/ZN)*ZK));
+ // each light's screen rectangle (in tiles) and depth range (in slices); count per cluster, prefix-sum into offsets, then fill the list.
+ // In the rain (fx.wet) a light also reaches every nearer slice: wet ground shows glints of lights that are far beyond their radius.
+ const binLights=wet=>{CCn.fill(0);let over=0,nl=Math.min(lt.length,MAXL);for(let i=0;i<nl;i++){const L=lt[i],o=i*8,b=i*6;LDd[o]=L[0];LDd[o+1]=L[1];LDd[o+2]=L[2];LDd[o+3]=L[6];LDd[o+4]=L[3];LDd[o+5]=L[4];LDd[o+6]=L[5];LDd[o+7]=L[7];LB[b]=-1;
    const x=L[0]-cx,y=L[1]-cy,z=L[2]-cz,x1=x*cw-z*sw,z1=x*sw+z*cw,y1=y*cp+z1*sp,z2=-y*sp+z1*cp,r=L[6];if(z2+r<.1)continue;let a0=0,a1=TX-1,b0=0,b1=TY-1;
    if(z2-r>.5){const sx=w/2+x1/z2*F,sy=h/2+y1/z2*F,rr=r*F/(z2-r);a0=Math.max(0,Math.floor((sx-rr)/TSZ));a1=Math.min(TX-1,Math.floor((sx+rr)/TSZ));b0=Math.max(0,Math.floor((sy-rr)/TSZ));b1=Math.min(TY-1,Math.floor((sy+rr)/TSZ));if(a0>a1||b0>b1)continue}
-   for(let ty=b0;ty<=b1;ty++)for(let tx=a0;tx<=a1;tx++){const t=ty*TX+tx,c=LTc[t];if(c>=31){over++;continue}const sl=c+1,base=((ty*TX*8)+tx*8)*4;LTd[base+sl]=i;LTc[t]=c+1;LTd[base]=c+1}}
-  // upload on units 6 and 7 (where the lighting pass reads them) so the G-buffer bindings on 0-5 stay put
-  gl.activeTexture(gl.TEXTURE0+6);gl.bindTexture(gl.TEXTURE_2D,tLD);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,MAXL*2,1,gl.RGBA,gl.FLOAT,LDd);gl.activeTexture(gl.TEXTURE0+7);gl.bindTexture(gl.TEXTURE_2D,tLT);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,TX*8,TY,gl.RGBA,gl.FLOAT,LTd);gl.activeTexture(gl.TEXTURE0);return over};
+   const s0=wet?0:zsl(Math.max(z2-r,0)),s1=zsl(z2+r);LB[b]=a0;LB[b+1]=a1;LB[b+2]=b0;LB[b+3]=b1;LB[b+4]=s0;LB[b+5]=s1;
+   for(let sl=s0;sl<=s1;sl++)for(let ty=b0;ty<=b1;ty++){const row=(sl*TY+ty)*TX;for(let tx=a0;tx<=a1;tx++)CCn[row+tx]++}}
+  let off=0;const cap=CIW*CIH;for(let c=0;c<NC;c++){let k=CCn[c];if(off+k>cap){over+=off+k-cap;k=Math.max(0,cap-off)}CGd[c]=off*256+k;off+=k;CCn[c]=0}
+  for(let i=0;i<nl;i++){const b=i*6;if(LB[b]<0)continue;for(let sl=LB[b+4];sl<=LB[b+5];sl++)for(let ty=LB[b+2];ty<=LB[b+3];ty++){const row=(sl*TY+ty)*TX;for(let tx=LB[b];tx<=LB[b+1];tx++){const c=row+tx,g=CGd[c],k=CCn[c];if(k<(g&255)){CId[(g>>>8)+k]=i;CCn[c]=k+1}}}}
+  R.stats.lightRefs=off;R.stats.clusters=NC;
+  // upload on units 6, 7 and 2 (where the lighting pass reads them) so the G-buffer bindings stay put
+  gl.activeTexture(gl.TEXTURE0+6);gl.bindTexture(gl.TEXTURE_2D,tLD);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,MAXL*2,1,gl.RGBA,gl.FLOAT,LDd);
+  gl.activeTexture(gl.TEXTURE0+7);gl.bindTexture(gl.TEXTURE_2D,tCG);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,TX,TY*NZ,gl.RED_INTEGER,gl.UNSIGNED_INT,CGd);
+  const rows=Math.max(1,Math.ceil(off/CIW));gl.activeTexture(gl.TEXTURE0+2);gl.bindTexture(gl.TEXTURE_2D,tCI);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,CIW,rows,gl.RED_INTEGER,gl.UNSIGNED_BYTE,CId,0);
+  gl.activeTexture(gl.TEXTURE0);return over+Math.max(0,lt.length-MAXL)};
  // ---- retained geometry: R.bake(key,fn) records everything fn draws into static GPU buffers (own VAOs), once.
  //      R.drawBaked(key) then costs one draw call per primitive kind and no CPU work. Bake per tile so tiles can be culled.
  const BAKED={},BQ=[];let BK=0;
@@ -981,6 +1015,7 @@ function R3GL(g,W,H,opt){
   // dq: Float32Array of 8 floats per bone (real xyzw, dual xyzw); mw: up to 8 morph weights; tint multiplies vertex colour; em lights it up
   skinDraw(key,dq,o){const M=KM[key];if(!M||KQ.length>=KR)return false;o=o||{};KBD.set(dq.subarray?dq.subarray(0,Math.min(dq.length,KB*8)):dq.slice(0,KB*8),KQ.length*KB*8);KQ.push({M,mw:o.mw||null,tint:o.tint||[1,1,1],em:o.em||0,tex:o.tex||M.tex});return true},
   // textures by key, for UV-mapped meshes (skinMesh m.tex or skinDraw o.tex): an image/bitmap/canvas, or {ktx2: ArrayBuffer} for GPU-compressed data
+  texUpdate(key,src){const T=TXS[key];if(!T||!src||src.ktx2)return this.texture(key,src);gl.bindTexture(gl.TEXTURE_2D,T.t);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,src);gl.generateMipmap(gl.TEXTURE_2D);return T.info},
   texture(key,src){if(TXS[key])return TXS[key].info;if(!src)return null;const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);let info;
    if(src.ktx2){let K=KTX2(src.ktx2);if(K.vk===0||K.super===1||K.super===2){if(!R.basis)throw new Error('KTX2: Basis Universal / Zstandard data needs a transcoder (set R.basis)');K=R.basis(src.ktx2)}
     const F=KTX_VK[K.vk];if(!F)throw new Error('KTX2: vkFormat '+K.vk+' is not supported');if(F[1]&&!gl.getExtension(F[1]))throw new Error('KTX2: this GPU has no '+F[1]);
@@ -1057,14 +1092,14 @@ function R3GL(g,W,H,opt){
     fN++;const shPass=(fb,sz,M)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.viewport(0,0,sz,sz);gl.clearDepth(1);gl.clear(gl.DEPTH_BUFFER_BIT);frameUBO(VP,M,w,h,R.t);gl.useProgram(pS);gl.uniformMatrix4fv(U(pS,'uLVP'),false,M);gl.bindVertexArray(vao);gl.drawArrays(gl.TRIANGLES,0,vn);drawB(0);gl.useProgram(pSI);gl.uniformMatrix4fv(U(pSI,'uLVP'),false,M);gl.bindVertexArray(vaoI);if(inn)gl.drawArraysInstanced(gl.TRIANGLES,0,36,inn);drawRS([EH,EL,EX]);drawB(1);
      gl.useProgram(pSC);gl.uniformMatrix4fv(U(pSC,'uLVP'),false,M);drawRS([CH,CL,CX]);drawB(2);drawK(1)};
     if(useCSM){const C=fitCascades(Math.min(R.shadowR*2.2,180));for(let i=0;i<NCS;i++){if(C.M[i].skip){C.M[i].skip=0;continue}shPass(C.fb[i],SMC,C.M[i])}}else shPass(fS,SM,LVP)}
-   gl.bindFramebuffer(gl.FRAMEBUFFER,fG);gl.viewport(0,0,w,h);gl.clearBufferfv(gl.COLOR,0,[0,0,0,0]);gl.clearBufferfv(gl.COLOR,1,[0,0,0,0]);gl.clearBufferfv(gl.COLOR,2,[0,0,0,0]);gl.clearBufferfv(gl.DEPTH,0,[1]);
+   gl.bindFramebuffer(gl.FRAMEBUFFER,fG);gl.viewport(0,0,w,h);gl.clearBufferfv(gl.COLOR,0,[0,0,0,0]);gl.clearBufferuiv(gl.COLOR,1,[0,0,0,0]);gl.clearBufferfv(gl.DEPTH,0,[1]);
    if(!R.shadow){fN++}frameUBO(VP,LVP,w,h,R.t);gl.useProgram(pG);gl.uniformMatrix4fv(U(pG,'uVP'),false,VP);gl.uniform1f(U(pG,'uSnap'),R.snap);gl.uniform2f(U(pG,'uRes2'),w,h);gl.bindVertexArray(vao);gl.drawArrays(gl.TRIANGLES,0,vn);drawB(0);
    gl.useProgram(pGI);gl.uniformMatrix4fv(U(pGI,'uVP'),false,VP);gl.uniform1f(U(pGI,'uSnap'),R.snap);gl.uniform2f(U(pGI,'uRes2'),w,h);gl.bindVertexArray(vaoI);if(inn)gl.drawArraysInstanced(gl.TRIANGLES,0,36,inn);drawRS([EH,EL,EX]);drawB(1);
    gl.useProgram(pGC);gl.uniformMatrix4fv(U(pGC,'uVP'),false,VP);gl.uniform1f(U(pGC,'uSnap'),R.snap);gl.uniform2f(U(pGC,'uRes2'),w,h);drawRS([CH,CL,CX]);drawB(2);drawK(0);
    const rn=RS.reduce((a,S)=>a+S.n,0),rd=RS.filter(S=>S.n).length;
    const bt=BQ.reduce((a,B)=>a+B.tris,0),bd=BQ.reduce((a,B)=>a+(B.vc?1:0)+(B.bc?1:0)+B.rs.length,0);R.stats={tris:Math.round(vn/3+inn*12+RS.reduce((a,S)=>a+S.n*S.vc/3,0)),bakedTris:bt,bakedTiles:BQ.length,boxes:inn,round:rn,draws:((R.shadow?4+rd:2)+rd+1)+bd*(R.shadow?2:1),lights:lt.length,cascades:useCSM?NCS:0,probes:IB?IB.n:0,skinned:KQ.length,skinVerts:KQ.reduce((a,q)=>a+q.M.vc,0)};
    const FX=R.fx,P=FX?postInit():null,fv=(k,d)=>FX[k]===undefined?d:FX[k];gl.bindFramebuffer(gl.FRAMEBUFFER,FX?P.fL:null);gl.viewport(0,0,w,h);gl.disable(gl.DEPTH_TEST);gl.useProgram(pQ);
-   [[tA,'uA'],[tN,'uN'],[tI,'uI'],[tD,'uD'],[tS,'uSh']].forEach(([t,n],i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,t);gl.uniform1i(U(pQ,n),i)});gl.activeTexture(gl.TEXTURE0+5);gl.bindTexture(gl.TEXTURE_2D_ARRAY,tAt);gl.uniform1i(U(pQ,'uAtlas'),5);
+   [[tA,'uA',0],[tM,'uM',1],[tCI,'uCI',2],[tD,'uD',3],[tS,'uSh',4],[tCG,'uCG',7]].forEach(([t,n,i])=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,t);gl.uniform1i(U(pQ,n),i)});gl.activeTexture(gl.TEXTURE0+5);gl.bindTexture(gl.TEXTURE_2D_ARRAY,tAt);gl.uniform1i(U(pQ,'uAtlas'),5);
    const u2=(n,a,b)=>gl.uniform2f(U(pQ,n),a,b),u1=(n,a)=>gl.uniform1f(U(pQ,n),a),u3=(n,v)=>gl.uniform3f(U(pQ,n),v[0],v[1],v[2]);
    u2('uRes',w,h);gl.uniform4f(U(pQ,'uCam'),cx,cy,cz,0);gl.uniform4f(U(pQ,'uRot'),cw,sw,cp,sp);u1('uF',F);u2('uAD',R.A,R.D);u1('uFog',R.fog);u1('uHF',R.hfog);u1('uAO',R.ao);u1('uTM',R.t);u1('uDS',R.pix);u1('uTh',R.line);
    u1('uShOn',R.shadow?1:0);u1('uQ',R.q565?1:0);u1('uShT',1/SM*1.2);u3('uLT',LT);u3('uSky0',sk[0]);u3('uSky1',sk[1]);u3('uOut',o);gl.uniform1i(U(pQ,'uLN'),Math.min(8,lt.length));gl.uniformMatrix4fv(U(pQ,'uLVP'),false,LVP);
@@ -1073,7 +1108,7 @@ function R3GL(g,W,H,opt){
    gl.uniform4f(U(pQ,'uCSp'),useCSM?CS.sp[0]:0,useCSM?CS.sp[1]:0,useCSM?CS.sp[2]:0,useCSM?1:0);if(useCSM){gl.uniformMatrix4fv(U(pQ,'uCV[0]'),false,CS.MA);gl.uniform3f(U(pQ,'uCTx'),CS.tx[0],CS.tx[1],CS.tx[2]);gl.uniform1f(U(pQ,'uCSz'),SMC)}
    gl.activeTexture(gl.TEXTURE0+9);gl.bindTexture(gl.TEXTURE_CUBE_MAP,useIBL?IB.tP:null);gl.uniform1i(U(pQ,'uEnv'),9);gl.activeTexture(gl.TEXTURE0+10);gl.bindTexture(gl.TEXTURE_2D,useIBL?IB.lut:null);gl.uniform1i(U(pQ,'uBRDF'),10);gl.activeTexture(gl.TEXTURE0);
    gl.uniform4f(U(pQ,'uIbl'),useIBL?Math.min(1,R.fx.ibl):0,useIBL?(R.fx.iblD===undefined?.6:R.fx.iblD):0,EM-1,0);if(useIBL){gl.uniform3fv(U(pQ,'uSH[0]'),IB.sh);const b=probeBox;gl.uniform1f(U(pQ,'uPbBox'),b?1:0);if(b){gl.uniform3f(U(pQ,'uPbMin'),b[0],b[1],b[2]);gl.uniform3f(U(pQ,'uPbMax'),b[3],b[4],b[5]);gl.uniform3f(U(pQ,'uPbPos'),probeP[0],probeP[1],probeP[2])}}
-   u1('uHQ',FX?1:0);if(FX){R.stats.lightOverflow=binLights();gl.activeTexture(gl.TEXTURE0+6);gl.bindTexture(gl.TEXTURE_2D,tLD);gl.uniform1i(U(pQ,'uLD'),6);gl.activeTexture(gl.TEXTURE0+7);gl.bindTexture(gl.TEXTURE_2D,tLT);gl.uniform1i(U(pQ,'uLTl'),7);gl.uniform1i(U(pQ,'uTS'),TSZ);gl.activeTexture(gl.TEXTURE0);u1('uWet',fv('wet',0));u3('uSunC',fv('sunC',[1,1,1]));u3('uAmbS',fv('ambS',[.6,.7,.9]));u3('uAmbG',fv('ambG',[.45,.4,.35]));u3('uFogC',fv('fogC',sk[1].map(v=>v/255)));u1('uFogD',fv('fogD',.004));u1('uOutA',fv('outline',.5));u1('uCloud',fv('clouds',0));u1('uStar',fv('stars',0))}
+   u1('uHQ',FX?1:0);if(FX){R.stats.lightOverflow=binLights(fv('wet',0)>0);gl.activeTexture(gl.TEXTURE0+6);gl.bindTexture(gl.TEXTURE_2D,tLD);gl.uniform1i(U(pQ,'uLD'),6);gl.activeTexture(gl.TEXTURE0+7);gl.bindTexture(gl.TEXTURE_2D,tCG);gl.uniform1i(U(pQ,'uCG'),7);gl.activeTexture(gl.TEXTURE0+2);gl.bindTexture(gl.TEXTURE_2D,tCI);gl.uniform1i(U(pQ,'uCI'),2);gl.uniform1i(U(pQ,'uTS'),TSZ);gl.uniform1i(U(pQ,'uTY'),TY);gl.uniform1i(U(pQ,'uNZ'),NZ);gl.uniform2f(U(pQ,'uCZ'),ZN,ZK);gl.activeTexture(gl.TEXTURE0);u1('uWet',fv('wet',0));u3('uSunC',fv('sunC',[1,1,1]));u3('uAmbS',fv('ambS',[.6,.7,.9]));u3('uAmbG',fv('ambG',[.45,.4,.35]));u3('uFogC',fv('fogC',sk[1].map(v=>v/255)));u1('uFogD',fv('fogD',.004));u1('uOutA',fv('outline',.5));u1('uCloud',fv('clouds',0));u1('uStar',fv('stars',0))}
    gl.bindVertexArray(qvao);gl.drawArrays(gl.TRIANGLES,0,3);
    drawParts(VP);
    if(FX){const hx=1/P.hw,hy=1/P.hh;
@@ -1285,6 +1320,148 @@ const sha256=async b=>{const d=await crypto.subtle.digest('SHA-256',b);return Ar
 const api={seal,unseal,load,crc32,rsEncode,rsDecode,pool,sha256,NS};VAULT=api;
 })();
 
+// ======================================================================= matter3d (fluids, swarms, collision world, steering)
+// matter3d.js — matter for the SayUp 3D engine (both renderers; no dependencies; one global, M3).
+//  M3.Swarm   particles that flow like a liquid and can hold a shape: each one springs toward a target while it is bound,
+//             falls, bounces and rolls when it is knocked loose, and keeps its distance from its neighbours. Neighbours are found
+//             with a counting-sort spatial hash (no allocation per step); spacing is relaxed in position (like position-based
+//             fluids) and velocities are smoothed toward the neighbours' (XSPH viscosity), so a loose swarm pours, pools and
+//             sloshes instead of passing through itself. Typed arrays throughout; 2,000 particles step in about a millisecond.
+//  M3.World   static collision: axis-aligned boxes in a grid hash. move() walks a capsule (radius, height) through it with
+//             sliding, step-up onto low ledges, gravity, ground and ceiling; raycast() finds the first box a ray hits.
+//  M3.steer / M3.spin   smooth turning: angular velocity eases toward its goal, so a tap turns a little and holding keeps turning.
+// World units are metres, y is up. Angles follow the games' convention: heading a faces (cos a, sin a) in x, z.
+const M3=(function(){
+const PI=Math.PI,cl=(v,a,b)=>v<a?a:v>b?b:v,wrap=a=>Math.atan2(Math.sin(a),Math.cos(a));
+
+// ---------------------------------------------------------------- turning
+// steer: turn heading s.a toward goal at up to `rate` rad/s; the angular velocity s.av eases in (accel) and slows near the goal
+function steer(s,goal,dt,o){o=o||{};const rate=o.rate||9,acc=o.accel||14,gain=o.gain||10;s.av=s.av||0;
+ const d=wrap(goal-s.a),want=cl(d*gain,-rate,rate),k=Math.abs(want)<Math.abs(s.av)||want*s.av<0?(o.brake||45):acc;s.av+=(want-s.av)*(1-Math.exp(-k*dt));
+ let step=s.av*dt;if(Math.abs(step)>Math.abs(d)&&Math.sign(step)===Math.sign(d)){step=d;s.av*=.5}s.a=wrap(s.a+step);return s.a}
+// spin: tank-style turning from an axis -1..1; a short tap gives a small turn, holding ramps up to `rate`, release settles quickly
+function spin(s,axis,dt,o){o=o||{};const rate=o.rate||4.2,up=o.up||9,down=o.down||16;s.av=s.av||0;const want=cl(axis,-1,1)*rate;
+ s.av+=(want-s.av)*(1-Math.exp(-(axis?up:down)*dt));if(!axis&&Math.abs(s.av)<.02)s.av=0;s.a=wrap(s.a+s.av*dt);return s.a}
+
+// ---------------------------------------------------------------- the static world
+class World{
+ constructor(cell){this.cell=cell||4;this.B=[];this.G=new Map();this.tag=0}
+ // box: [x0,y0,z0,x1,y1,z1]; o.tag lets queries ignore groups (o.solid=false makes a box raycast-only)
+ add(b,o){o=o||{};const q={b:[Math.min(b[0],b[3]),Math.min(b[1],b[4]),Math.min(b[2],b[5]),Math.max(b[0],b[3]),Math.max(b[1],b[4]),Math.max(b[2],b[5])],tag:o.tag||0,solid:o.solid!==false,id:this.B.length,on:true,data:o.data};
+  this.B.push(q);const c=this.cell,i0=Math.floor(q.b[0]/c),i1=Math.floor(q.b[3]/c),k0=Math.floor(q.b[2]/c),k1=Math.floor(q.b[5]/c);
+  for(let i=i0;i<=i1;i++)for(let k=k0;k<=k1;k++){const key=i*73856093^k*19349663;let L=this.G.get(key);if(!L)this.G.set(key,L=[]);L.push(q)}return q}
+ clear(){this.B=[];this.G.clear()}
+ // boxes whose footprint touches the rectangle (each box once)
+ query(x0,z0,x1,z1,out){out=out||[];const c=this.cell,t=++this.tag;for(let i=Math.floor(x0/c);i<=Math.floor(x1/c);i++)for(let k=Math.floor(z0/c);k<=Math.floor(z1/c);k++){const L=this.G.get(i*73856093^k*19349663);if(!L)continue;
+  for(const q of L)if(q.on&&q._t!==t){q._t=t;if(q.b[3]>=x0&&q.b[0]<=x1&&q.b[5]>=z0&&q.b[2]<=z1)out.push(q)}}return out}
+ // the top of the highest box under a circle at height y (within `reach` above), or `floor`
+ ground(x,z,r,y,reach,floor){let g=floor===undefined?-1e9:floor;for(const q of this.query(x-r,z-r,x+r,z+r)){if(!q.solid)continue;const b=q.b;if(b[4]<=y+reach&&b[4]>g&&x+r*.7>b[0]&&x-r*.7<b[3]&&z+r*.7>b[2]&&z-r*.7<b[5])g=b[4]}return g}
+ // walk a capsule: p {x,y,z,vy,r,h}; dx,dz this step's horizontal move; o.g gravity (m/s²), o.step ledge height, o.floor
+ move(p,dx,dz,dt,o){o=o||{};const r=p.r||.3,h=p.h||1.7,st=o.step===undefined?.32:o.step,fl=o.floor===undefined?0:o.floor,mask=o.mask;
+  // horizontal, in sub-steps no longer than half the radius so fast movers cannot tunnel through thin walls
+  const n=Math.max(1,Math.ceil(Math.hypot(dx,dz)/(r*.5)));let hit=0;
+  for(let s=0;s<n;s++){p.x+=dx/n;p.z+=dz/n;
+   for(let it=0;it<2;it++)for(const q of this.query(p.x-r,p.z-r,p.x+r,p.z+r)){if(!q.solid||(mask&&mask(q)))continue;const b=q.b;if(b[4]<=p.y+st||b[1]>=p.y+h)continue;
+    const cx=cl(p.x,b[0],b[3]),cz=cl(p.z,b[2],b[5]);let ex=p.x-cx,ez=p.z-cz,d=Math.hypot(ex,ez);
+    if(d>=r)continue;hit=1;
+    if(d<1e-6){const L=[p.x-b[0],b[3]-p.x,p.z-b[2],b[5]-p.z],m=Math.min(...L);if(m===L[0])p.x=b[0]-r;else if(m===L[1])p.x=b[3]+r;else if(m===L[2])p.z=b[2]-r;else p.z=b[5]+r}
+    else{p.x=cx+ex/d*r;p.z=cz+ez/d*r}}}
+  // vertical: gravity, ground (stepping up onto anything lower than `step`), ceiling
+  p.vy=(p.vy||0)-(o.g===undefined?20:o.g)*dt;let ny=p.y+p.vy*dt;const g=this.ground(p.x,p.z,r,p.y,st,fl);
+  if(ny<=g){ny=g;if(p.vy<0)p.vy=0;p.gr=1}else p.gr=ny-g<.04&&p.vy<=0?1:0;
+  if(p.vy>0)for(const q of this.query(p.x-r*.7,p.z-r*.7,p.x+r*.7,p.z+r*.7)){if(!q.solid)continue;const b=q.b;if(b[1]>=p.y+h-.01&&b[1]<ny+h){ny=b[1]-h;p.vy=0}}
+  p.y=ny;p.hit=hit;return p}
+ // first box hit by a ray from o along d (normalised) within maxT: {t, q, n} or null
+ raycast(o,d,maxT,filter){const x1=o[0]+d[0]*maxT,z1=o[2]+d[2]*maxT;let best=null;
+  for(const q of this.query(Math.min(o[0],x1),Math.min(o[2],z1),Math.max(o[0],x1),Math.max(o[2],z1))){if(filter&&!filter(q))continue;const b=q.b;let t0=0,t1=maxT,ax=-1;
+   for(let k=0;k<3;k++){const inv=1/(d[k]||1e-12);let a=(b[k]-o[k])*inv,c=(b[k+3]-o[k])*inv;if(a>c){const w=a;a=c;c=w}if(a>t0){t0=a;ax=k}if(c<t1)t1=c;if(t0>t1)break}
+   if(t0<=t1&&t0>=0&&(!best||t0<best.t)){const n=[0,0,0];if(ax>=0)n[ax]=d[ax]>0?-1:1;best={t:t0,q,n}}}return best}
+ // can a point see another (nothing solid between)?
+ clear2(a,b,filter){const d=[b[0]-a[0],b[1]-a[1],b[2]-a[2]],L=Math.hypot(d[0],d[1],d[2])||1e-9;const h=this.raycast(a,[d[0]/L,d[1]/L,d[2]/L],L,filter||(q=>q.solid));return!h}
+}
+
+// ---------------------------------------------------------------- the swarm
+class Swarm{
+ constructor(cap,o){o=o||{};this.cap=cap;this.n=0;this.r=o.radius||.03;this.h=this.r*2.1;
+  this.p=new Float32Array(cap*3);this.v=new Float32Array(cap*3);this.t=new Float32Array(cap*3);this.q=new Float32Array(cap*3);
+  this.bind=new Float32Array(cap);this.grp=new Int16Array(cap);this.col=new Uint8Array(cap);this.age=new Float32Array(cap);this.seed=new Float32Array(cap);this.alive=new Uint8Array(cap);
+  this.k=o.stiffness||60;this.damp=o.damping||9;this.g=o.gravity===undefined?9.8:o.gravity;this.drag=o.drag||.6;this.bounce=o.bounce===undefined?.35:o.bounce;this.fric=o.friction===undefined?.75:o.friction;
+  this.visc=o.viscosity===undefined?.12:o.viscosity;this.sep=o.separation===undefined?.6:o.separation;this.cohere=o.cohesion||0;this.curl=o.curl||0;this.floor=o.floor||0;this.time=0;
+  const T=1<<Math.ceil(Math.log2(Math.max(64,cap*2)));this.TS=T;this.start=new Int32Array(T+1);this.cnt=new Int32Array(T);this.idx=new Int32Array(cap);this.cell=new Int32Array(cap);this.free=[]}
+ // add a particle; returns its index (or -1 when full)
+ spawn(x,y,z,vx,vy,vz,o){let i=this.free.length?this.free.pop():this.n<this.cap?this.n++:-1;if(i<0)return-1;o=o||{};const j=i*3;
+  this.p[j]=x;this.p[j+1]=y;this.p[j+2]=z;this.v[j]=vx||0;this.v[j+1]=vy||0;this.v[j+2]=vz||0;this.t[j]=x;this.t[j+1]=y;this.t[j+2]=z;
+  this.bind[i]=o.bind||0;this.grp[i]=o.grp||0;this.col[i]=o.col||0;this.age[i]=0;this.seed[i]=o.seed!==undefined?o.seed:Math.random();this.alive[i]=1;return i}
+ kill(i){if(!this.alive[i])return;this.alive[i]=0;this.bind[i]=0;this.free.push(i)}
+ target(i,x,y,z){const j=i*3;this.t[j]=x;this.t[j+1]=y;this.t[j+2]=z}
+ // knock particles loose: every bound one in group g within radius r of c (or the nearest `count`), flung away from c
+ scatter(c,count,speed,o){o=o||{};const L=[];for(let i=0;i<this.n;i++)if(this.alive[i]&&this.bind[i]>0&&(o.grp===undefined||this.grp[i]===o.grp)){const j=i*3,d=Math.hypot(this.p[j]-c[0],this.p[j+1]-c[1],this.p[j+2]-c[2]);L.push([d,i])}
+  L.sort((a,b)=>a[0]-b[0]);const out=[];for(let m=0;m<Math.min(count,L.length);m++){const i=L[m][1],j=i*3;let dx=this.p[j]-c[0],dy=this.p[j+1]-c[1]+.4,dz=this.p[j+2]-c[2];const d=Math.hypot(dx,dy,dz)||1;
+   const s=speed*(.6+.8*this.seed[i]),dir=o.dir;this.v[j]=dx/d*s+(dir?dir[0]*speed:0);this.v[j+1]=Math.abs(dy/d)*s*.8+speed*.5;this.v[j+2]=dz/d*s+(dir?dir[2]*speed:0);this.bind[i]=0;this.grp[i]=o.to===undefined?-1:o.to;out.push(i)}return out}
+ // pull loose particles near c toward it; ones that arrive join group g (bound). Returns how many joined this step.
+ absorb(c,radius,g,dt,o){o=o||{};let joined=0;const pull=o.pull||14,take=o.max||1e9,r2=radius*radius;
+  for(let i=0;i<this.n&&joined<take;i++){if(!this.alive[i]||this.bind[i]>0||(o.from!==undefined&&this.grp[i]!==o.from))continue;const j=i*3,dx=c[0]-this.p[j],dy=c[1]-this.p[j+1],dz=c[2]-this.p[j+2],d2=dx*dx+dy*dy+dz*dz;
+   if(d2>r2)continue;const d=Math.sqrt(d2)||1e-6;if(d<(o.catch||.35)){this.bind[i]=.15;this.grp[i]=g;joined++;continue}
+   const a=pull*(1-d/radius*.5)*dt;this.v[j]+=dx/d*a;this.v[j+1]+=dy/d*a+this.g*dt*.9;this.v[j+2]+=dz/d*a}return joined}
+ count(g,bound){let n=0;for(let i=0;i<this.n;i++)if(this.alive[i]&&this.grp[i]===g&&(bound===undefined||(bound?this.bind[i]>0:this.bind[i]===0)))n++;return n}
+ // one step: springs (bound), gravity (loose), integrate, relax spacing, smooth velocities, collide
+ step(dt,world){if(dt<=0)return;this.time+=dt;const n=this.n,p=this.p,v=this.v,t=this.t,q=this.q,B=this.bind,k=this.k,dp=this.damp,g=this.g,fl=this.floor,cu=this.curl,tm=this.time;
+  for(let i=0;i<n;i++){if(!this.alive[i])continue;const j=i*3;this.age[i]+=dt;q[j]=p[j];q[j+1]=p[j+1];q[j+2]=p[j+2];
+   if(B[i]>0){if(B[i]<1)B[i]=Math.min(1,B[i]+dt*1.6);const b=B[i],kk=k*b,dd=dp*Math.sqrt(b);
+    let ax=(t[j]-p[j])*kk-v[j]*dd,ay=(t[j+1]-p[j+1])*kk-v[j+1]*dd,az=(t[j+2]-p[j+2])*kk-v[j+2]*dd;
+    if(cu){const s=this.seed[i]*40;ax+=Math.sin(tm*3.1+s+p[j+1]*7)*cu;ay+=Math.sin(tm*2.7+s*1.3+p[j+2]*7)*cu;az+=Math.sin(tm*3.3+s*.7+p[j]*7)*cu}
+    v[j]+=ax*dt;v[j+1]+=ay*dt;v[j+2]+=az*dt}
+   else{const dr=Math.exp(-this.drag*dt);v[j]*=dr;v[j+1]=v[j+1]*dr-g*dt;v[j+2]*=dr}
+   p[j]+=v[j]*dt;p[j+1]+=v[j+1]*dt;p[j+2]+=v[j+2]*dt}
+  this.relax(dt);
+  // collisions for loose particles: the floor and solid boxes
+  const r=this.r;
+  for(let i=0;i<n;i++){if(!this.alive[i]||B[i]>0)continue;const j=i*3;let gy=fl;
+   if(world){for(const qq of world.query(p[j]-r,p[j+2]-r,p[j]+r,p[j+2]+r)){if(!qq.solid)continue;const b=qq.b;if(p[j]<b[0]||p[j]>b[3]||p[j+2]<b[2]||p[j+2]>b[5])continue;
+     if(p[j+1]<b[4]+r&&p[j+1]>b[1]-r){if(q[j+1]>=b[4]-r*.5||p[j+1]>b[4]-.08){gy=Math.max(gy,b[4])}else{// came in from the side: push back out along the shallowest axis
+       const L=[p[j]-b[0],b[3]-p[j],p[j+2]-b[2],b[5]-p[j+2]],m=Math.min(...L);if(m===L[0]){p[j]=b[0]-r;v[j]=-Math.abs(v[j])*this.bounce}else if(m===L[1]){p[j]=b[3]+r;v[j]=Math.abs(v[j])*this.bounce}else if(m===L[2]){p[j+2]=b[2]-r;v[j+2]=-Math.abs(v[j+2])*this.bounce}else{p[j+2]=b[5]+r;v[j+2]=Math.abs(v[j+2])*this.bounce}}}}}
+   if(p[j+1]<gy+r){p[j+1]=gy+r;if(v[j+1]<0)v[j+1]=-v[j+1]*this.bounce;if(Math.abs(v[j+1])<.25)v[j+1]=0;const f=Math.exp(-this.fric*8*dt);v[j]*=f;v[j+2]*=f}}}
+ // neighbour pass: positions pushed apart to a rest spacing, velocities smoothed toward their neighbours (XSPH)
+ relax(dt){const n=this.n,p=this.p,v=this.v,h=this.h,ih=1/h,T=this.TS-1,cnt=this.cnt,st=this.start,idx=this.idx,cell=this.cell;if(n<2||(!this.sep&&!this.visc))return;
+  cnt.fill(0);for(let i=0;i<n;i++){if(!this.alive[i]){cell[i]=-1;continue}const j=i*3,c=((Math.floor(p[j]*ih)*73856093)^(Math.floor(p[j+1]*ih)*19349663)^(Math.floor(p[j+2]*ih)*83492791))&T;cell[i]=c;cnt[c]++}
+  let s=0;for(let c=0;c<=T;c++){st[c]=s;s+=cnt[c]}st[T+1]=s;const fill=cnt;for(let c=0;c<=T;c++)fill[c]=st[c];for(let i=0;i<n;i++)if(cell[i]>=0)idx[fill[cell[i]]++]=i;
+  const sep=this.sep,vis=this.visc,coh=this.cohere,h2=h*h,B=this.bind;
+  for(let i=0;i<n;i++){if(cell[i]<0)continue;const j=i*3,x=p[j],y=p[j+1],z=p[j+2],gx=Math.floor(x*ih),gy=Math.floor(y*ih),gz=Math.floor(z*ih);let vx=0,vy=0,vz=0,w=0;
+   for(let a=-1;a<=1;a++)for(let b=-1;b<=1;b++)for(let c2=-1;c2<=1;c2++){const c=(((gx+a)*73856093)^((gy+b)*19349663)^((gz+c2)*83492791))&T;for(let m=st[c];m<st[c+1];m++){const o=idx[m];if(o<=i)continue;const k=o*3,dx=p[k]-x,dy=p[k+1]-y,dz=p[k+2]-z,d2=dx*dx+dy*dy+dz*dz;if(d2>=h2*2.6||d2<1e-12)continue;
+     const d=Math.sqrt(d2);if(d<h&&sep){const push=(h-d)/d*.5*sep*(B[i]>0&&B[o]>0?.35:1);p[j]-=dx*push;p[j+1]-=dy*push;p[j+2]-=dz*push;p[k]+=dx*push;p[k+1]+=dy*push;p[k+2]+=dz*push}
+     else if(coh&&!(B[i]>0)&&!(B[o]>0)){const pull=(d-h)/d*coh*dt;p[j]+=dx*pull;p[j+1]+=dy*pull;p[j+2]+=dz*pull;p[k]-=dx*pull;p[k+1]-=dy*pull;p[k+2]-=dz*pull}
+     if(vis&&d<h*1.3){const wv=1-d/(h*1.3);vx+=(v[k]-v[j])*wv;vy+=(v[k+1]-v[j+1])*wv;vz+=(v[k+2]-v[j+2])*wv;w+=wv;v[k]-=(v[k]-v[j])*wv*vis*.5;v[k+1]-=(v[k+1]-v[j+1])*wv*vis*.5;v[k+2]-=(v[k+2]-v[j+2])*wv*vis*.5}}}
+   if(w>0){v[j]+=vx*vis*.5;v[j+1]+=vy*vis*.5;v[j+2]+=vz*vis*.5}}}
+ // visit every live particle within r of c
+ near(c,r,fn){const r2=r*r;for(let i=0;i<this.n;i++){if(!this.alive[i])continue;const j=i*3,dx=this.p[j]-c[0],dy=this.p[j+1]-c[1],dz=this.p[j+2]-c[2];if(dx*dx+dy*dy+dz*dz<=r2)fn(i)}}
+}
+
+// ---------------------------------------------------------------- shape samplers: points on a humanoid made of capsules, on a sphere, on text
+// A body is a list of segments [a, b, ra, rb] (points and radii). surface() returns n stable placements (segment, along, around)
+// so the same particle keeps the same spot on the body while the body moves.
+function placements(segs,n,seed){const area=segs.map(s=>{const L=Math.hypot(s[1][0]-s[0][0],s[1][1]-s[0][1],s[1][2]-s[0][2]);return(L+(s[2]+s[3]))*(s[2]+s[3])*PI}),tot=area.reduce((a,b)=>a+b,0),out=[];
+ let r=seed||1;const rnd=()=>{r=(r*16807)%2147483647;return r/2147483647};
+ for(let k=0;k<n;k++){let u=rnd()*tot,s=0;while(s<segs.length-1&&u>area[s]){u-=area[s];s++}out.push([s,rnd()*1.2-.1,rnd()*PI*2,.75+rnd()*.25])}return out}
+// world point for a placement on posed segments
+function onSeg(seg,pl,out){const a=seg[0],b=seg[1],t=cl(pl[1],0,1),x=a[0]+(b[0]-a[0])*t,y=a[1]+(b[1]-a[1])*t,z=a[2]+(b[2]-a[2])*t,r=(seg[2]+(seg[3]-seg[2])*t)*pl[3];
+ let dx=b[0]-a[0],dy=b[1]-a[1],dz=b[2]-a[2];const L=Math.hypot(dx,dy,dz)||1e-6;dx/=L;dy/=L;dz/=L;
+ // a frame around the segment
+ let ux=0,uy=1,uz=0;if(Math.abs(dy)>.9){ux=1;uy=0}let sx=dy*uz-dz*uy,sy=dz*ux-dx*uz,sz=dx*uy-dy*ux;const sl=Math.hypot(sx,sy,sz)||1;sx/=sl;sy/=sl;sz/=sl;const fx=sy*dz-sz*dy,fy=sz*dx-sx*dz,fz=sx*dy-sy*dx;
+ const c=Math.cos(pl[2]),s=Math.sin(pl[2]);let ex=0,ey=0,ez=0;
+ // capsule ends: placements past 0 or 1 wrap over the end caps
+ if(pl[1]<0||pl[1]>1){const e=pl[1]<0?-pl[1]/.1:(pl[1]-1)/.1,k=Math.min(1,e)*PI/2,sg=pl[1]<0?-1:1;ex=dx*Math.sin(k)*sg;ey=dy*Math.sin(k)*sg;ez=dz*Math.sin(k)*sg;const cc=Math.cos(k);
+  out[0]=x+(sx*c+fx*s)*r*cc+ex*r;out[1]=y+(sy*c+fy*s)*r*cc+ey*r;out[2]=z+(sz*c+fz*s)*r*cc+ez*r;return out}
+ out[0]=x+(sx*c+fx*s)*r;out[1]=y+(sy*c+fy*s)*r;out[2]=z+(sz*c+fz*s)*r;return out}
+// points that spell text in a vertical plane (for titles made of particles); needs a 2D canvas
+function textPoints(str,n,o){o=o||{};if(typeof document==='undefined')return[];const W=o.w||512,H=o.h||128,c=document.createElement('canvas');c.width=W;c.height=H;const g=c.getContext('2d');
+ g.fillStyle='#fff';g.font=o.font||'900 96px "Big Shoulders Display", Impact, sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText(str,W/2,H/2);const d=g.getImageData(0,0,W,H).data,P=[];
+ for(let y=0;y<H;y+=2)for(let x=0;x<W;x+=2)if(d[(y*W+x)*4+3]>128)P.push([x/W-.5,.5-y/H]);const out=[];if(!P.length)return out;
+ for(let k=0;k<n;k++){const q=P[Math.floor((k*2654435761>>>0)%P.length)];out.push([q[0]*(o.width||6),q[1]*(o.width||6)*H/W])}return out}
+
+return{Swarm,World,steer,spin,wrap,placements,onSeg,textPoints,version:'1.0.0'};
+})();
+
+
 // ======================================================================= API
 // ============================================================================================================
 // daynight.js API layer: a scene graph, camera, controls, picking, labels, tweens, particles, physics, models
@@ -1294,7 +1471,7 @@ const api={seal,unseal,load,crc32,rsEncode,rsDecode,pool,sha256,NS};VAULT=api;
 // Angles are radians. Yaw turns right, positive pitch tilts down, roll tips the right side down.
 // Colours: '#ff3ea5', '#f3a', 'rgb(255,62,165)', 0xff3ea5, [255,62,165] or a name such as 'pink'.
 // ============================================================================================================
-const DN = { version: '1.0.0' };
+const DN = { version: '1.3.0' };
 
 // ---------------------------------------------------------------- small helpers
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
@@ -1679,6 +1856,31 @@ class Model extends Mesh {
 DN.Model = Model;
 DN.model = (src, o) => new Model(src, o);
 
+// ---------------------------------------------------------------- screens: a video, canvas or image shown on a flat panel (new in 1.3)
+// The picture is uploaded once and refreshed from the source: every new video frame, or a canvas at `fps` times a second.
+// Its front faces the node's forward direction; it glows like a real screen unless `glow: false`.
+class Screen extends Mesh {
+  constructor(o) {
+    o = o || {}; super('screen', o);
+    const w = o.width || 1.6; this.size = [w, o.height || w * 9 / 16, 0];
+    this.source = o.source || null; this.brightness = o.brightness === undefined ? 1 : o.brightness;
+    this.fps = o.fps || 0; this.glow = o.glow !== false; this.castShadow = false;
+    this._tk = null; this._R = null; this._last = -1; this._frame = -1; this._dq = new Float32Array(8);
+  }
+  get width() { return this.size[0]; } set width(v) { this.size[0] = v; }
+  get height() { return this.size[1]; } set height(v) { this.size[1] = v; }
+  setSource(src) { this.source = src; this._tk = null; return this; }
+  refresh() { this._last = -1; this._frame = -1; return this; }
+  bound() { return Math.hypot(this.size[0], this.size[1]) / 2 * Math.max(Math.abs(this._ws[0]), Math.abs(this._ws[1])); }
+}
+DN.screen = o => new Screen(o);
+function quadMesh(w, h, em) {
+  const P = [-w / 2, -h / 2, 0, w / 2, -h / 2, 0, w / 2, h / 2, 0, -w / 2, -h / 2, 0, w / 2, h / 2, 0, -w / 2, h / 2, 0], U = [0, 1, 1, 1, 1, 0, 0, 1, 1, 0, 0, 0], n = 6;
+  const N = new Float32Array(n * 3), C = new Float32Array(n * 3).fill(235), A = new Float32Array(n * 4), J = new Float32Array(n * 4), W = new Float32Array(n * 4);
+  for (let i = 0; i < n; i++) { N[i * 3 + 2] = -1; A.set([190, 0, em, .2], i * 4); W[i * 4] = 1; }
+  return { P: new Float32Array(P), N, C, A, J, W, U: new Float32Array(U), nb: 1 };
+}
+
 // ---------------------------------------------------------------- tweens
 const EASE = {
   linear: t => t,
@@ -1772,11 +1974,41 @@ class Physics {
         }
       }
     }
-    for (let it = 0; it < this.iterations; it++)
-      for (let i = 0; i < B.length; i++) for (let j = i + 1; j < B.length; j++) this._pair(B[i], B[j]);
+    for (let it = 0; it < this.iterations; it++) {
+      if (B.length > 40) this._gridPairs(B);   // many bodies: only neighbours in a uniform grid are tested
+      else for (let i = 0; i < B.length; i++) for (let j = i + 1; j < B.length; j++) this._pair(B[i], B[j]);
+    }
+    const W = this.world || (this.app && this.app.world);
+    if (W) for (const n of B) this._solid(n, W, dt);
     for (const n of B) {
       const b = n.body; if (!b.mass) continue;
       if (V3.len(b.velocity) < .05 && b.onGround) { if (++b.still > 30) { b.sleeping = true; b.velocity = [0, 0, 0]; } } else b.still = 0;
+    }
+  }
+  _gridPairs(B) {
+    let ext = .5; for (const n of B) { const b = n.body; ext = Math.max(ext, b.shape === 'sphere' ? b.radius : Math.max(b.half[0], b.half[1], b.half[2])); }
+    const c = Math.min(8, ext * 2), G = new Map(), key = (x, y, z) => x * 73856093 ^ y * 19349663 ^ z * 83492791;
+    B.forEach((n, i) => { const p = n.position, k = key(Math.floor(p[0] / c), Math.floor(p[1] / c), Math.floor(p[2] / c)); (G.get(k) || G.set(k, []).get(k)).push(i); });
+    B.forEach((n, i) => { const p = n.position, x = Math.floor(p[0] / c), y = Math.floor(p[1] / c), z = Math.floor(p[2] / c);
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) { const L = G.get(key(x + dx, y + dy, z + dz)); if (L) for (const j of L) if (j > i) this._pair(n, B[j]); } });
+  }
+  // a body against the solid boxes of a DN.World: pushed out along the shallowest way, bouncing and resting on top
+  _solid(n, W, dt) {
+    const b = n.body; if (!b.mass || b.sleeping) return; const sph = b.shape === 'sphere', h = sph ? [b.radius, b.radius, b.radius] : b.half, N = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]];
+    const p0 = n.position;
+    for (const q of W.query(p0[0] - h[0], p0[2] - h[2], p0[0] + h[0], p0[2] + h[2])) {
+      if (!q.solid) continue; const B = q.b, p = n.position; let nrm = null, depth = 0;
+      if (sph) {
+        const c = [clamp(p[0], B[0], B[3]), clamp(p[1], B[1], B[4]), clamp(p[2], B[2], B[5])], d = V3.sub(p, c), l = V3.len(d); if (l >= b.radius) continue;
+        if (l > 1e-6) { nrm = V3.scale(d, 1 / l); depth = b.radius - l; }
+        else { const o = [p[0] - B[0], B[3] - p[0], p[1] - B[1], B[4] - p[1], p[2] - B[2], B[5] - p[2]], k = o.indexOf(Math.min(...o)); nrm = N[k]; depth = o[k] + b.radius; }
+      } else {
+        const o = [p[0] + h[0] - B[0], B[3] - (p[0] - h[0]), p[1] + h[1] - B[1], B[4] - (p[1] - h[1]), p[2] + h[2] - B[2], B[5] - (p[2] - h[2])]; if (o.some(v => v <= 0)) continue;
+        const k = o.indexOf(Math.min(...o)); nrm = N[k]; depth = o[k];
+      }
+      n.position = V3.add(p, V3.scale(nrm, depth)); const vn = V3.dot(b.velocity, nrm);
+      if (vn < 0) b.velocity = V3.sub(b.velocity, V3.scale(nrm, vn * (1 + (Math.abs(vn) < 1 ? 0 : b.restitution))));
+      if (nrm[1] > .5) { b.onGround = true; const f = Math.max(0, 1 - b.friction * 6 * dt); b.velocity[0] *= f; b.velocity[2] *= f; }
     }
   }
   _pair(A, C) {
@@ -1880,7 +2112,9 @@ class App extends Emitter {
     if (o.fx) Object.assign(this.env.fx, o.fx);
     this.shadows = o.shadows !== false; this.shadowRadius = o.shadowRadius || 0;
     this.ao = o.ao === undefined ? .3 : o.ao;
+    this.world = o.world || null;   // a DN.World of solid boxes that physics bodies, fluids and characters respect
     this.physics = o.physics ? new Physics(o.physics === true ? {} : o.physics) : null;
+    if (this.physics) this.physics.app = this;
     this.textures = {}; this._models = new Set(); this._labels = new Set(); this._sounds = new Set(); this._tweens = [];
     this._hover = null; this._pointer = null; this._down = null; this._fixedAcc = 0; this._fps = 60; this._fpsT = 0; this._fpsN = 0;
     this.controls = null;
@@ -1956,6 +2190,8 @@ class App extends Emitter {
 
   // ---------- scene shortcuts
   add(...n) { return this.scene.add(...n); }
+  // a third-person character on a node: WASD/arrows relative to the camera, smooth turning, Shift runs, Space jumps
+  character(node, o) { if (this.controls) this.controls.dispose(); this.controls = new CharacterController(this, node, o); return this.controls; }
   remove(...n) { this.scene.remove(...n); return this; }
   find(name) { return this.scene.find(name); }
   _attach(n) {
@@ -2015,7 +2251,7 @@ class App extends Emitter {
   tween(target, to, o) { const t = new Tween(target, to, o); this._tweens.push(t); return t; }
   wait(sec) { return this.tween({ v: 0 }, { v: 1 }, { duration: sec, ease: 'linear' }).promise; }
   defineParticle(name, preset) { P3P[name] = preset; return this; }
-  enablePhysics(o) { if (!this.physics) this.physics = new Physics(o); return this.physics; }
+  enablePhysics(o) { if (!this.physics) { this.physics = new Physics(o); this.physics.app = this; } return this.physics; }
 
   // ---------- picking: what is under a point on the stage?
   pick(x, y, o) {
@@ -2051,6 +2287,7 @@ class App extends Emitter {
       while (this._fixedAcc >= F && k < 5) { this._fixedAcc -= F; k++; if (this.physics) this.physics.step(F); this.emit('fixed', F); }
       if (k === 5) this._fixedAcc = 0;
     }
+    if (dt > 0) this.scene.traverse(n => { if (n._simulate) n._simulate(dt, this); });   // fluids and other simulated nodes
     if (this._tweens.length) this._tweens = this._tweens.filter(t => !t._step(dt));
     this.scene.traverse(n => { if (n !== this.scene && n._ev.update && n._ev.update.length) n.emit('update', dt, this.time); });
     return this;
@@ -2080,6 +2317,7 @@ class App extends Emitter {
     this.scene.traverse(n => {
       if (!n._shown) return;
       if (n instanceof Mesh) { id = id % 250 + 1; drawMesh(this, R, n, n.material.outline ? id : 255); }
+      else if (n._draw) n._draw(R, this);
       else if (n instanceof ParticleEmitter && n.active && n.rate > 0) { n._acc += n.rate * this.dt; const k = Math.floor(n._acc); if (k > 0) { n._acc -= k; R.emit(n.kind, n._wp[0], n._wp[1], n._wp[2], k, n._opts()); } }
     });
     if (R.drawShards) R.drawShards();
@@ -2242,6 +2480,23 @@ function drawMesh(app, R, n, id) {
     case 'mesh': {
       if (!n.faces) break;
       for (const f of n.faces) R.poly(f.map(W), col, id, n.closed === false ? undefined : p, em, tx);
+      break;
+    }
+    case 'screen': {
+      const src = n.source; if (!src || !R.skinDraw || !R.skinMesh || !R.texture) break;
+      const w = src.videoWidth || src.naturalWidth || src.width, h = src.videoHeight || src.naturalHeight || src.height;
+      if (!w || !h || (src.readyState !== undefined && src.readyState < 2)) break;
+      if (n._R !== R) { n._R = R; n._tk = null; }
+      const qk = 'dn_scr' + n.uid + '_' + n.size[0].toFixed(3) + 'x' + n.size[1].toFixed(3) + (n.glow ? 'g' : '');
+      if (!(R.skinned && R.skinned(qk))) R.skinMesh(qk, quadMesh(n.size[0], n.size[1], n.glow ? .9 : 0));
+      const tk = 'dn_scrt' + n.uid + '_' + w + 'x' + h, video = src.videoWidth !== undefined;
+      try {
+        if (n._tk !== tk) { n._tk = tk; R.texture(tk, src); n._last = app.time; n._frame = video ? src.currentTime : 0; }
+        else if (video ? src.currentTime !== n._frame : (!n.fps || app.time - n._last >= 1 / n.fps || n._last < 0)) { (R.texUpdate || R.texture).call(R, tk, src); n._last = app.time; n._frame = video ? src.currentTime : 0; }
+      } catch (e) { break; }
+      const q = mQuat(m), D2 = K3.qMul([p[0], p[1], p[2], 0], q), dq = n._dq, b = n.brightness * (n.glow ? .5 : 1);
+      dq[0] = q[0]; dq[1] = q[1]; dq[2] = q[2]; dq[3] = q[3]; dq[4] = D2[0] * .5; dq[5] = D2[1] * .5; dq[6] = D2[2] * .5; dq[7] = D2[3] * .5;
+      R.skinDraw(qk, dq, { tex: tk, tint: [b, b, b] });
       break;
     }
     case 'model': {
@@ -2671,6 +2926,164 @@ Object.defineProperty(DN, 'audio', { get() { return DN._audio || (DN._audio = ne
 App.prototype.sound = function (src, o) { o = o || {}; const s = new Sound(src, Object.assign({ autoplay: true }, o)); const at = o.at; if (at instanceof Node) { s.at = null; at.add(s); } else this.add(s); DN.audio.owner = DN.audio.owner || this; return s; };
 App.prototype.play = function (src, o) { DN.audio.owner = DN.audio.owner || this; return DN.audio.play(src, o); };
 Object.defineProperty(App.prototype, 'audio', { get() { DN.audio.owner = DN.audio.owner || this; return DN.audio; } });
+
+// ============================================================================================================
+// daynight.js 1.2: matter. Fluids and swarms of particles that flow, scatter and gather into shapes; a collision
+// world of boxes that bodies, fluids and characters respect; and a third-person character controller with smooth,
+// camera-relative turning. Built on matter3d.js (M3), the same code that drives the Mini Man game.
+// ============================================================================================================
+DN.matter = M3;
+DN.steer = M3.steer;
+DN.spin = M3.spin;
+
+// ---------------------------------------------------------------- the collision world: solid axis-aligned boxes
+class World extends M3.World {
+  constructor(o) { o = o || {}; super(o.cell || 4); this.floor = o.floor === undefined ? 0 : o.floor; }
+  // a solid box from its two corners; returns a handle with .on (set false to switch it off, e.g. an open door)
+  box(min, max, o) { return this.add([min[0], min[1], min[2], max[0], max[1], max[2]], o); }
+  // every visible box under root becomes a solid (rotated boxes use their bounding box); filter(node) can skip some
+  addScene(root, filter) {
+    const out = [];
+    const walk = (n, pp, pm, ps) => { n._world(pp, pm, ps); for (const c of n.children) walk(c, n._wp, n._wm, n._ws); };
+    walk(root, root.parent ? root.parent._wp : null, root.parent ? root.parent._wm : null, root.parent ? root.parent._ws : null);
+    root.traverse(n => {
+      if (!(n instanceof Mesh) || n.type !== 'box' || !n.visible || (filter && !filter(n))) return;
+      const h = [n.size[0] * n._ws[0] / 2, n.size[1] * n._ws[1] / 2, n.size[2] * n._ws[2] / 2], m = n._wm, e = [0, 1, 2].map(i => Math.abs(m[i]) * h[0] + Math.abs(m[3 + i]) * h[1] + Math.abs(m[6 + i]) * h[2]);
+      out.push(this.add([n._wp[0] - e[0], n._wp[1] - e[1], n._wp[2] - e[2], n._wp[0] + e[0], n._wp[1] + e[1], n._wp[2] + e[2]], { tag: n.name || 'box', data: n }));
+    });
+    return out;
+  }
+  lineOfSight(a, b) { return this.clear2(a, b); }
+}
+DN.World = World;
+DN.world = o => new World(o);
+
+// ---------------------------------------------------------------- fluids and swarms
+// A node holding many small particles. Loose particles fall, splash, slide and settle (position-based, with viscosity and
+// spacing so they flow like a liquid); bound particles spring toward targets, so the same particles can pour, scatter,
+// gather and hold a shape.
+class Fluid extends Node {
+  constructor(o) {
+    super(o); o = o || {}; this.type = 'fluid'; this.pickable = false;
+    this.capacity = o.count || o.capacity || 600;
+    const r = o.radius || .05;
+    this.swarm = new M3.Swarm(this.capacity, { radius: r, stiffness: o.stiffness || 60, damping: o.damping || 9, gravity: o.gravity === undefined ? 9.8 : o.gravity, viscosity: o.viscosity, separation: o.separation, cohesion: o.cohesion, curl: o.curl, bounce: o.bounce, friction: o.friction, drag: o.drag, floor: o.floor || 0 });
+    this.colors = (o.colors || [o.color || '#5fd8ff']).map(c => color(c));
+    this.size = o.size || r * 1.15; this.emissive = o.emissive === undefined ? .5 : o.emissive; this.metalness = o.metalness === undefined ? .1 : o.metalness; this.roughness = o.roughness === undefined ? .15 : o.roughness;
+    this.world = o.world || null; this._shape = null; this._pts = null; this.time = 0; this.maxAge = o.maxAge || 0;
+  }
+  get count() { const s = this.swarm; let n = 0; for (let i = 0; i < s.n; i++) if (s.alive[i]) n++; return n; }
+  get bound() { const s = this.swarm; let n = 0; for (let i = 0; i < s.n; i++) if (s.alive[i] && s.bind[i] > 0) n++; return n; }
+  // pour n loose particles from a point, with a velocity and a little spread
+  pour(n, at, velocity, spread) {
+    const p = at instanceof Node ? at._wp : v3(at, this._wp || this.position), v = v3(velocity, [0, 0, 0]), sp = spread === undefined ? .15 : spread, s = this.swarm; let k = 0;
+    for (; k < n; k++) { const i = s.spawn(p[0] + (Math.random() - .5) * sp, p[1] + (Math.random() - .5) * sp, p[2] + (Math.random() - .5) * sp, v[0] + (Math.random() - .5) * sp * 4, v[1] + (Math.random() - .5) * sp * 4, v[2] + (Math.random() - .5) * sp * 4, { col: Math.floor(Math.random() * this.colors.length) }); if (i < 0) break; }
+    return k;
+  }
+  // hold a shape: an array of points, or fn(i, count, time) -> point, in this node's local space. Loose particles join it;
+  // with fill: true, missing particles are made at the node so the whole shape is drawn
+  shape(src, o) {
+    o = o || {}; this._shape = src; this._pts = Array.isArray(src) ? src.map(p => v3(p)) : null; const s = this.swarm, want = this._pts ? Math.min(this._pts.length, this.capacity) : this.capacity;
+    for (let i = 0; i < s.n; i++) if (s.alive[i]) s.bind[i] = Math.max(s.bind[i], .1);
+    if (o.fill) { const p = this._wp || this.position; for (let k = this.count; k < want; k++) { const i = s.spawn(p[0], p[1], p[2], 0, 0, 0, { bind: .1, col: k % this.colors.length }); if (i < 0) break; } }
+    return this;
+  }
+  // a word made of particles, standing in the node's XY plane
+  text(str, o) { o = o || {}; const P = M3.textPoints(str, o.count || this.capacity, { width: o.width || 6, font: o.font }); return this.shape(P.map(q => [q[0], q[1], 0]), o); }
+  // let go: every particle falls and flows
+  release() { const s = this.swarm; for (let i = 0; i < s.n; i++) s.bind[i] = 0; this._shape = null; this._pts = null; return this; }
+  // knock bound particles loose from a point (nearest first); returns how many
+  scatter(at, count, speed) { const p = at instanceof Node ? at._wp : v3(at); const out = this.swarm.scatter(p, count || 50, speed || 3); return out.length; }
+  // pull loose particles near a point back into the shape; call it every frame while gathering
+  gather(at, radius, dt) { const p = at instanceof Node ? at._wp : v3(at); return this.swarm.absorb(p, radius || 2, 0, dt || this.app && this.app.dt || 1 / 60, { pull: 16 }); }
+  clear() { const s = this.swarm; for (let i = 0; i < s.n; i++) s.kill(i); return this; }
+  _local(q) { const p = this._wp || this.position, m = this._wm || [1, 0, 0, 0, 1, 0, 0, 0, 1], s = this._ws || this.scale; return [p[0] + m[0] * q[0] * s[0] + m[3] * q[1] * s[1] + m[6] * q[2] * s[2], p[1] + m[1] * q[0] * s[0] + m[4] * q[1] * s[1] + m[7] * q[2] * s[2], p[2] + m[2] * q[0] * s[0] + m[5] * q[1] * s[1] + m[8] * q[2] * s[2]]; }
+  _simulate(dt, app) {
+    const s = this.swarm; this.time += dt; if (dt <= 0) return;
+    if (this._shape) {
+      const n = this._pts ? this._pts.length : this.capacity, f = typeof this._shape === 'function' ? this._shape : null; let k = 0;
+      for (let i = 0; i < s.n; i++) { if (!s.alive[i] || s.bind[i] <= 0) continue; const q = this._local(f ? f(k, n, this.time) : this._pts[k % n]); s.target(i, q[0], q[1], q[2]); k++; }
+    }
+    if (this.maxAge) for (let i = 0; i < s.n; i++) if (s.alive[i] && !s.bind[i] && s.age[i] > this.maxAge) s.kill(i);
+    s.step(Math.min(dt, 1 / 30), this.world || (app && app.world) || null);
+  }
+  _draw(R) {
+    const s = this.swarm, C = this.colors, em = this.emissive > .5 ? 1 : 0;
+    if (R.pbr) R.pbr(.6, this.roughness, this.metalness, 1); else R.spec = .6;
+    for (let i = 0; i < s.n; i++) { if (!s.alive[i]) continue; const j = i * 3; R.ball(s.p[j], s.p[j + 1], s.p[j + 2], this.size, C[s.col[i] % C.length], 240, em); }
+  }
+}
+DN.Fluid = Fluid;
+DN.fluid = o => new Fluid(o);
+
+// ---------------------------------------------------------------- a third-person character: walk, run, jump, smooth turning
+// WASD or arrows move relative to the camera; the character turns smoothly toward where you push (a tap turns a little,
+// holding keeps turning, and it never overshoots). Shift runs, Space jumps. Drag (or a second finger) turns the camera;
+// on touch screens the left half of the stage is a joystick. With a World it walks up steps and slides along walls.
+class CharacterController extends Emitter {
+  constructor(app, node, o) {
+    super(); o = o || {}; this.app = app; this.world = o.world || app.world || null;
+    this.speed = o.speed || 2.6; this.runSpeed = o.runSpeed || 5.6; this.jumpSpeed = o.jump || 6.2; this.gravity = o.gravity || 20; this.radius = o.radius || .3; this.height = o.height || 1.7; this.stepHeight = o.step || .35;
+    this.turnRate = o.turnRate || 10; this.follow = o.camera !== false; this.distance = o.distance || 4.2; this.cameraHeight = o.cameraHeight === undefined ? 1.5 : o.cameraHeight; this.pitch = o.pitch === undefined ? .3 : o.pitch;
+    this.ground = o.ground === undefined ? 0 : o.ground; this.cursor = 'grab'; this.dragging = false; this.keys = {}; this.moving = 0; this.running = false; this._tp = new Map();
+    this.camYaw = 0; this.s = { a: 0, av: 0 }; this.body = { x: 0, y: 0, z: 0, vy: 0, r: this.radius, h: this.height, gr: 1 };
+    if (node) this.attach(node);
+    this._bind();
+  }
+  attach(node) { this.node = node; const p = node.position; Object.assign(this.body, { x: p[0], y: p[1], z: p[2], vy: 0 }); this.s.a = node.rotation[1] || 0; this.camYaw = this.s.a; this._cp = null; return this; }
+  _bind() {
+    const c = this.app.canvas, typing = () => document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+    const pos = e => { const r = c.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top, r.width]; };
+    this._h = {
+      kd: e => { if (typing()) return; this.keys[e.code] = true; if (/^(Arrow|Space)/.test(e.code) && (e.target === c || e.target === document.body)) e.preventDefault(); },
+      ku: e => { this.keys[e.code] = false; },
+      down: e => { const [x, y, w] = pos(e), stick = e.pointerType === 'touch' && x < w * .45; this._tp.set(e.pointerId, { x, y, sx: x, sy: y, stick }); this.dragging = false; try { c.setPointerCapture(e.pointerId); } catch (x2) { } },
+      move: e => { const q = this._tp.get(e.pointerId); if (!q) return; const [x, y] = pos(e), dx = x - q.x; q.x = x; q.y = y; if (!q.stick) { if (Math.abs(dx) > 1) this.dragging = true; this.camYaw += dx * .006; this._man = this.app.time; } },
+      up: e => { this._tp.delete(e.pointerId); setTimeout(() => this.dragging = false, 0); }
+    };
+    window.addEventListener('keydown', this._h.kd); window.addEventListener('keyup', this._h.ku);
+    c.addEventListener('pointerdown', this._h.down); c.addEventListener('pointermove', this._h.move); c.addEventListener('pointerup', this._h.up); c.addEventListener('pointercancel', this._h.up);
+    c.style.cursor = this.cursor;
+  }
+  // the movement wanted this frame: x right, y forward (each -1..1), run and jump
+  input() {
+    const k = this.keys, o = { x: (k.KeyD || k.ArrowRight ? 1 : 0) - (k.KeyA || k.ArrowLeft ? 1 : 0), y: (k.KeyW || k.ArrowUp ? 1 : 0) - (k.KeyS || k.ArrowDown ? 1 : 0), run: !!(k.ShiftLeft || k.ShiftRight), jump: !!k.Space };
+    for (const q of this._tp.values()) if (q.stick) { const dx = (q.x - q.sx) / 50, dy = (q.y - q.sy) / 50, m = Math.hypot(dx, dy); if (m > .12) { o.x = clamp(dx, -1, 1); o.y = clamp(-dy, -1, 1); o.run = m > 1.05; } }
+    const pads = typeof navigator !== 'undefined' && navigator.getGamepads ? navigator.getGamepads() : [];
+    for (const g of pads || []) { if (!g) continue; const ax = g.axes[0] || 0, ay = g.axes[1] || 0; if (Math.hypot(ax, ay) > .2) { o.x = ax; o.y = -ay; } if (g.buttons[0] && g.buttons[0].pressed) o.jump = true; if (g.buttons[10] && g.buttons[10].pressed) o.run = true; const rx = g.axes[2] || 0; if (Math.abs(rx) > .2) { this.camYaw += rx * .04; this._man = this.app.time; } }
+    return o;
+  }
+  update(dt) {
+    if (!this.node || !dt) return; dt = Math.min(dt, 1 / 20);
+    const i = this.input(), b = this.body, mag = Math.min(1, Math.hypot(i.x, i.y)), was = b.gr;
+    let sp = 0;
+    if (mag > .05) {
+      const fx = Math.sin(this.camYaw), fz = Math.cos(this.camYaw), rx = Math.cos(this.camYaw), rz = -Math.sin(this.camYaw), dx = fx * i.y + rx * i.x, dz = fz * i.y + rz * i.x, goal = Math.atan2(dx, dz);
+      M3.steer(this.s, goal, dt, { rate: this.turnRate, accel: 18, brake: 50 });
+      sp = (i.run ? this.runSpeed : this.speed) * mag * Math.max(.25, Math.cos(M3.wrap(goal - this.s.a)));
+    }
+    else this.s.av *= Math.exp(-14 * dt);
+    this.moving += (sp - this.moving) * (1 - Math.exp(-(sp > this.moving ? 10 : 14) * dt)); this.running = i.run && sp > 0;
+    if (i.jump && !this._jk && b.gr) { b.vy = this.jumpSpeed; b.gr = 0; this.emit('jump'); } this._jk = i.jump;
+    const vx = Math.sin(this.s.a) * this.moving, vz = Math.cos(this.s.a) * this.moving;
+    if (this.world) this.world.move(b, vx * dt, vz * dt, dt, { g: this.gravity, step: this.stepHeight, floor: this.ground });
+    else { b.x += vx * dt; b.z += vz * dt; b.vy -= this.gravity * dt; b.y += b.vy * dt; b.gr = 0; if (b.y <= this.ground) { b.y = this.ground; b.vy = 0; b.gr = 1; } }
+    if (b.gr && !was) this.emit('land');
+    this.node.position = [b.x, b.y, b.z]; this.node.rotation[1] = this.s.a;
+    // the camera: behind the shoulder; drifts round behind you as you move; pulled in by walls
+    if (this.follow) {
+      const t = this.app.time; if (mag > .05 && !(this._man && t - this._man < 1.2)) { const d = M3.wrap(this.s.a - this.camYaw); if (Math.abs(d) < 2.2) this.camYaw += d * (1 - Math.exp(-(.45 + this.moving * .2) * dt)); }
+      if (this.keys.KeyQ) { this.camYaw -= 2.4 * dt; this._man = t; } if (this.keys.KeyE) { this.camYaw += 2.4 * dt; this._man = t; }
+      const cam = this.app.camera, tp = [b.x, b.y + this.cameraHeight, b.z]; cam.yaw = this.camYaw; cam.pitch = this.pitch; const fw = cam.forward(); let d = this.distance;
+      if (this.world) { const back = [-fw[0], -fw[1], -fw[2]], h = this.world.raycast(tp, back, d + .3, q => q.solid); if (h) d = Math.max(.6, h.t - .3); }
+      const want = V3.sub(tp, V3.scale(fw, d));
+      this._cp = this._cp ? V3.lerp(this._cp, want, 1 - Math.exp(-(d < (this._ld || d) - .05 ? 28 : 10) * dt)) : want; this._ld = d; cam.position = this._cp.slice();
+    }
+    this.emit('move', this.moving);
+  }
+  dispose() { const c = this.app.canvas, h = this._h; window.removeEventListener('keydown', h.kd); window.removeEventListener('keyup', h.ku); c.removeEventListener('pointerdown', h.down); c.removeEventListener('pointermove', h.move); c.removeEventListener('pointerup', h.up); c.removeEventListener('pointercancel', h.up); }
+}
+DN.CharacterController = CharacterController;
 
 DN.license = 'MIT';
 if (typeof module !== 'undefined' && module.exports) module.exports = DN;
