@@ -16,7 +16,8 @@ It is the engine behind every game on [SayUp Talk Games](https://sayuptalk.com/g
 ```
 
 - Docs, API reference and a live playground: https://sayuptalk.com/games/dn/
-- Showcase: Living island., https://sayuptalk.com/games/dn/nature.html
+- Showcase: Living island, https://sayuptalk.com/games/dn/nature.html
+- Showcase: P.O.P.S., https://sayuptalk.com/games/dn/pops.html
 
 
 ## Files
