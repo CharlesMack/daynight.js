@@ -1,4 +1,4 @@
-/*! daynight.js v1.4.0 | 3D for the web: a WebGL2 deferred renderer, scene graph, controls, picking, spatial audio,
+/*! daynight.js v1.5.0 | 3D for the web: a WebGL2 deferred renderer, scene graph, controls, picking, spatial audio,
  *  physics, fluids and swarms, a character controller, glTF models, video screens, terrain, oceans, animals and self-repairing saves in one script. https://sayuptalk.com/games/dn/
  *  MIT License | Copyright (c) 2026 Golden Era Holdings / SayUp Talk
  */
@@ -241,13 +241,43 @@ function R3(g,W,H,w,h){
 // aerial-perspective fog and soft outlines, then a post stack: bloom, sun shafts, depth of field, ACES tone mapping, lift/gamma/gain grade,
 // saturation/contrast, vignette, film grain, chromatic aberration and fades. Leave R.fx null and the classic dithered look is unchanged.
 // Soft particles (R.emit) draw in a blended pass that fades against scene depth. R.sun sets the light direction, R.zoom the focal length.
-const GFX={ok:false,hd:false,q:0,scale:1.6,down:1,P:[{n:'HD 720p',s:1.6,d:1},{n:'FHD 1080p',s:2.4,d:1},{n:'QHD 1440p',s:3.2,d:1},{n:'Chunky 360p',s:1.6,d:2},{n:'Retro (CPU)',cpu:1}],
- apply(){const p=GFX.P[GFX.q]||GFX.P[0];GFX.hd=GFX.ok&&!p.cpu;GFX.scale=p.s||1.6;GFX.down=p.d||1},save(){try{localStorage.setItem('sut_gfxq',GFX.q)}catch(e){}GFX.apply()},
- set(m){GFX.q=m==='retro'?4:0;GFX.save()},next(){GFX.q=(GFX.q+1)%GFX.P.length;GFX.save()},label(){return GFX.hd?GFX.P[GFX.q].n:'Retro (CPU)'}};
-try{const c=document.createElement('canvas'),gl=c.getContext('webgl2');GFX.ok=!!(gl&&gl.getExtension('EXT_color_buffer_float'));let i=0;try{const v=localStorage.getItem('sut_gfxq');if(v!==null)i=+v||0}catch(e){}
- const q=new URLSearchParams(location.search).get('gfx');if(q==='retro')i=4;else if(q==='720')i=0;else if(q==='1080')i=1;else if(q==='1440')i=2;else if(q==='chunky')i=3;GFX.q=Math.min(4,Math.max(0,i));GFX.stats=/[?&]stats/.test(location.search);GFX.apply()}catch(e){}
+const GFX={ok:false,hd:false,q:5,scale:1.6,down:1,auto:0,P:[{n:'HD 720p',s:1.6,d:1},{n:'FHD 1080p',s:2.4,d:1},{n:'QHD 1440p',s:3.2,d:1},{n:'Chunky 360p',s:1.6,d:2},{n:'Retro (CPU)',cpu:1},{n:'Auto',auto:1}],
+ apply(){const p=GFX.P[GFX.q]||GFX.P[0];GFX.hd=GFX.ok&&!p.cpu;GFX.auto=p.auto&&GFX.hd?1:0;GFX.scale=p.auto?(GFX.fitS||1.6):(p.s||1.6);GFX.down=p.d||1},save(){try{localStorage.setItem('sut_gfxq',GFX.q)}catch(e){}GFX.apply()},
+ set(m){GFX.q=m==='retro'?4:m==='auto'?5:0;GFX.save()},next(){GFX.q=(GFX.q+1)%GFX.P.length;GFX.save()},label(){return GFX.hd?GFX.P[GFX.q].n:'Retro (CPU)'},
+ // Auto (v50, the default): the picture is made at the size the game is shown at (720p up to 1440p), and a governor in the renderer (AQG below) moves the
+ // render resolution and the costliest effects a step at a time to hold the frame rate. fit() is called by game.js when a game starts, with its slug,
+ // so each game remembers the level it settled at on this device and starts there next time.
+ fitS:0,aqKey:'',
+ fit(cv,key){GFX.aqKey=key||'';let px=0;try{const r=cv.getBoundingClientRect(),d=window.devicePixelRatio||1;px=Math.max(r.width,r.height*16/9)*d}catch(e){}if(!(px>0))px=1280;
+  const s=Math.round(Math.min(3.2,Math.max(1.6,px/800))*50)/50;GFX.fitS=s;if(GFX.auto)GFX.scale=s;return GFX.scale},
+ aqStart(key){let l=-1;try{const v=localStorage.getItem('sut_aq_'+(key||GFX.aqKey));if(v!==null&&v!=='')l=+v-1}catch(e){}
+  if(!(l>=0)){let mob=0;try{mob=matchMedia('(pointer:coarse)').matches?1:0}catch(e){}l=mob?2:0}return Math.max(0,Math.min(AQL.length-1,l|0))},
+ aqSave(l,key){try{localStorage.setItem('sut_aq_'+(key||GFX.aqKey),String(l))}catch(e){}},
+ // the renderer that ran Auto last, for a host page (the DayNight Player shows its step and frame rate)
+ aqNow:null};
+// The Auto ladder, best first. f is the render resolution as a share of the output; the rest switch effects off: haze (volumetric light and beams),
+// refl (screen-space reflections), face (the close-up face pass), taa (temporal anti-aliasing, FXAA stands in), lights (a cap on point lights), ao, csm
+// (cascaded shadows; the single shadow map stands in). haze, refl and face are the games' own passes (R.forward), named by R.forward(fn, kind) or found
+// by name (volPass, ssrPass, faceHQ) in the games that came before.
+const AQL=[{f:1},{f:.85},{f:.75},{f:.75,haze:0},{f:.67,haze:0,refl:0},{f:.67,haze:0,refl:0,face:0},{f:.6,haze:0,refl:0,face:0,taa:0},
+ {f:.6,haze:0,refl:0,face:0,taa:0,lights:12,ao:0},{f:.5,haze:0,refl:0,face:0,taa:0,lights:12,ao:0,csm:0}];
+// The governor: fed the time between frames; every second it looks at the frame rate. Two seconds under 50 fps: one step down. Three seconds at 57 or
+// more: one step up. A step down that gains less than 8% is taken back (the device is held up by something other than pixels, or the screen runs at
+// 30 Hz) and no step down is tried again for 30 s, then 60, 120... up to 5 min; a step up that falls under 50 is taken back and not tried again for 8 s, then 16, 32... up to 2 min.
+// Pauses (a frame over 250 ms: loading, a hidden tab) are left out, and the second after every change is not judged.
+function AQG(start,onSettle){const G={lvl:start,clk:0,fr:0,ft:0,skip:2,low:0,high:0,trial:0,pre:0,back:8000,dback:30000,upAt:0,downAt:0,fps:0,
+ feed(dt){if(!(dt>0))return false;if(dt>250){G.fr=0;G.ft=0;return false}G.clk+=dt;G.fr++;G.ft+=dt;if(G.ft<1000)return false;
+  const fps=G.fr*1000/G.ft;G.fr=0;G.ft=0;G.fps=fps;if(G.skip>0){G.skip--;return false}
+  if(G.trial==='down'){G.trial=0;if(fps<G.pre*1.08){G.lvl--;G.downAt=G.clk+G.dback;G.dback=Math.min(300000,G.dback*2);G.skip=1;G.low=0;if(onSettle)onSettle(G.lvl);return true}if(onSettle)onSettle(G.lvl)}
+  else if(G.trial==='up'){G.trial=0;if(fps<50){G.lvl++;G.upAt=G.clk+G.back;G.back=Math.min(120000,G.back*2);G.skip=1;G.high=0;if(onSettle)onSettle(G.lvl);return true}if(onSettle)onSettle(G.lvl)}
+  if(fps<50){G.high=0;if(++G.low>=2&&G.lvl<AQL.length-1&&G.clk>=G.downAt){G.low=0;G.pre=fps;G.lvl++;G.trial='down';G.skip=1;return true}}
+  else{G.low=0;if(fps>=57){if(++G.high>=3&&G.lvl>0&&G.clk>=G.upAt){G.high=0;G.pre=fps;G.lvl--;G.trial='up';G.skip=1;return true}}else G.high=0}
+  return false}};return G}
+try{const c=document.createElement('canvas'),gl=c.getContext('webgl2');GFX.ok=!!(gl&&gl.getExtension('EXT_color_buffer_float'));let i=5;try{const v=localStorage.getItem('sut_gfxq');if(v!==null)i=+v||0}catch(e){}
+ const q=new URLSearchParams(location.search).get('gfx');if(q==='auto')i=5;else if(q==='retro')i=4;else if(q==='720')i=0;else if(q==='1080')i=1;else if(q==='1440')i=2;else if(q==='chunky')i=3;GFX.q=Math.min(GFX.P.length-1,Math.max(0,i));GFX.stats=/[?&]stats/.test(location.search);GFX.apply()}catch(e){}
 // rendering on a background thread (gfx-worker.js) when asked for with ?worker or localStorage sut_gfxw=1; it falls back by itself if the worker cannot start
 
+const aqKind=f=>{const s=Function.prototype.toString.call(f);return s.indexOf('volPass')>=0?'haze':s.indexOf('ssrPass')>=0?'refl':s.indexOf('faceHQ')>=0?'face':'-'};
 function R3A(X){if(X.r)return X.r;let r=null;if(GFX.hd&&GFX.worker&&typeof R3W==='function')try{r=R3W(X)}catch(e){r=null}if(!r&&GFX.hd)try{r=R3GL(X.g,X.W,X.H)}catch(e){console.warn('Poly3D-GL unavailable, using CPU renderer:',e);GFX.hd=false}r=r||R3(X.g,X.W,X.H,320,180);return X.r=typeof P3CAM!=='undefined'?P3CAM.hook(r):r}
 // Tapered capsule: sphere A (radius A.w) and sphere B (radius B.w) joined by their common tangent cone.
 // Mesh vertex: m.x = end (0 = A, 1 = B), m.y = 0 at that end's pole .. 1 at the tangent ring; cs.yz = (cos, sin) around the axis.
@@ -309,6 +339,9 @@ void main(){
   vec3 wp = p + 2. * cross(r.xyz, cross(r.xyz, p) + r.w * p) + 2. * (r.w * d.xyz - d.w * r.xyz + cross(r.xyz, d.xyz));
 #ifdef SHADOW
   gl_Position = fLVP * vec4(wp, 1.);
+#ifdef TEX
+  vUV = aU;
+#endif
 #else
   vN = aN + 2. * cross(r.xyz, cross(r.xyz, aN) + r.w * aN); vC = aC * uTint;
 #ifdef TEX
@@ -319,6 +352,9 @@ void main(){
 #endif
 }`};
 // textured G-buffer output for UV-mapped (glTF) meshes: albedo = vertex colour x texture; alpha below .4 is cut out (hair cards, foliage)
+// the shadow of an alpha-cut UV mesh (leaf cards), for draws that ask for it with skinDraw {cutSh: 1}
+GL_SK.sft=`#version 300 es
+precision mediump float; in vec2 vUV; uniform sampler2D uTex; void main(){ if(texture(uTex, vUV).a < .4) discard; }`;
 GL_SK.ft=`#version 300 es
 precision highp float;
 in vec3 vN; flat in vec3 vC; flat in vec4 vA; in vec2 vUV; uniform sampler2D uTex;
@@ -444,7 +480,7 @@ uniform vec2 uAD; uniform float uFog; uniform float uHF; uniform float uAO; unif
 uniform float uDS; uniform float uTh; uniform float uShOn; uniform float uShT;
 uniform vec3 uLT; uniform vec3 uSky0; uniform vec3 uSky1; uniform vec3 uOut;
 uniform int uLN; uniform vec4 uLP[8]; uniform vec4 uLC[8]; uniform mat4 uLVP;
-uniform float uHQ, uFogD, uOutA, uCloud, uStar, uWet; uniform vec3 uSunC, uAmbS, uAmbG, uFogC;
+uniform float uHQ, uFogD, uOutA, uCloud, uStar, uWet, uReal, uRTm; uniform vec3 uSunC, uAmbS, uAmbG, uFogC, uDC;
 // clustered lights (cinematic path): every light lives in uLD (2 texels: position+radius, colour+intensity). The view is cut into
 // clusters (froxels): uTS-pixel tiles across, uNZ exponential depth slices deep. uCG holds one uint per cluster (offset << 8 | count)
 // into uCI, a flat list of 8-bit light indices (512 per row). A pixel only loops over the lights whose sphere reaches its depth slice.
@@ -541,6 +577,122 @@ vec3 boostExuberance(vec3 c, vec3 n){
   return max(vec3(0.), sat);
 }
 
+// ---- photoreal mode (R.fx.real = 1): albedo, emissives, sky and fog are decoded from sRGB to linear light, the post stack encodes
+// back (gamma 2.2 unless fx.gamma says otherwise), every surface is lit by the PBR model, and texture ids 40-48 are procedural
+// detail materials: albedo variation at three scales, a micro-normal from the gradient of noise (fading with distance), and
+// roughness/metalness changes. 40 regolith, 41 sedimentary rock, 42 rusted steel, 43 painted panels with worn edges, 44 rubber,
+// 45 carbon fibre, 46 solar cell, 47 ferrocrete, 48 brushed titanium.
+float fbm3(vec3 p){ return n3(p) * .5 + n3(p * 2.03 + 17.1) * .3 + n3(p * 4.11 + 41.7) * .2; }
+vec3 bumpN(vec3 n, vec3 p, float f, float amp, bool fb){
+  float e = .3 / f; vec3 q = p * f, g;
+  if(fb){ float h0 = fbm3(q); g = vec3(fbm3(q + vec3(.3, 0., 0.)) - h0, fbm3(q + vec3(0., .3, 0.)) - h0, fbm3(q + vec3(0., 0., .3)) - h0) / .3; }
+  else { float h0 = n3(q); g = vec3(n3(q + vec3(.3, 0., 0.)) - h0, n3(q + vec3(0., .3, 0.)) - h0, n3(q + vec3(0., 0., .3)) - h0) / .3; }
+  g -= dot(g, n) * n;
+  return normalize(n - g * amp);
+}
+void realMat(int t, vec3 p, float z, inout vec3 n, inout vec3 alb, inout float roM, inout float meM, inout float meA){
+  vec3 an = abs(n); vec2 uv = (an.y >= an.x && an.y >= an.z) ? p.xz : (an.x > an.z ? p.zy : p.xy);
+  float nr = 1. - smoothstep(12., 34., z), md = 1. - smoothstep(34., 150., z);
+  if(t == 40){
+    alb *= mix(.7, 1.2, fbm3(p * .06)) * (.86 + .28 * n3(p * .85)) * (.92 + .16 * n3(p * 7.3));
+    float peb = smoothstep(.76, .86, n3(p * 2.9 + 7.)) * nr; alb = mix(alb, alb * vec3(.5, .46, .44), peb);
+    if(md > 0.) n = bumpN(n, p, .5, .15 * md, true);
+    if(nr > 0.){ float ph = dot(p.xz, vec2(1.7, .6)) * 3.1 + n3(p * .8) * 5.; vec2 gr = vec2(1.7, .6) * 3.1 * cos(ph) * .014 * nr * smoothstep(.55, .9, n.y);
+      n = normalize(n - vec3(gr.x, 0., gr.y)); n = bumpN(n, p, 6., .34 * nr + peb * .5, false); }
+    roM = .06;
+  } else if(t == 41){
+    float st = p.y * 1.6 + fbm3(p * .22) * 2.6, band = .5 + .5 * sin(st * 6.2832);
+    alb *= mix(.8, 1.07, band) * (.84 + .32 * n3(p * 1.2)) * (.93 + .14 * n3(p * 9.));
+    float cr = smoothstep(.035, 0., abs(n3(p * 1.6 + 3.) - .5)); alb *= 1. - .35 * cr * md;
+    if(md > 0.){ n = bumpN(n, p, .7, .9 * md, true); n = normalize(n + vec3(0., cos(st * 6.2832) * .18 * md, 0.)); }
+    if(nr > 0.) n = bumpN(n, p, 5., .3 * nr, false);
+    roM = .1;
+  } else if(t == 42){
+    float m = smoothstep(.42, .64, fbm3(p * 1.1) * .8 + n3(vec3(p.x * 3., p.y * .35, p.z * 3.)) * .36);
+    alb = mix(alb, vec3(.26, .08, .028) * (.7 + .6 * n3(p * 6.)), m); roM = m * .45; meM = 1. - m * .92;
+    if(nr > 0.) n = bumpN(n, p, 11., (.06 + .3 * m) * nr, false);
+  } else if(t == 43){
+    vec2 f = abs(fract(uv / .9) - .5); float ed = max(f.x, f.y), seam = smoothstep(.484, .5, ed);
+    float w = smoothstep(.6, .74, fbm3(p * 2.2)) * (.35 + .65 * smoothstep(.38, .49, ed)) * md;
+    alb *= 1. - .55 * seam; alb = mix(alb, vec3(.5, .5, .52), w); roM = .05 * seam - .22 * w; meA = w * .95;
+    alb *= 1. - .25 * smoothstep(.5, .85, n3(vec3(p.x * 1.4, p.y * .2, p.z * 1.4)));
+    if(nr > 0.) n = bumpN(n, p, 14., .05 * nr, false);
+  } else if(t == 44){
+    alb *= .88 + .24 * n3(p * 13.); roM = .15; if(nr > 0.) n = bumpN(n, p, 16., .22 * nr, false);
+  } else if(t == 45){
+    float wv = sin(uv.x * 95.) * sin(uv.y * 95.); alb *= .84 + .16 * wv * md; roM = -.12;
+  } else if(t == 46){
+    vec2 c = fract(uv / .16); float ln = max(step(c.x, .045), step(c.y, .045)) * md;
+    alb = mix(alb * (.85 + .3 * hs(floor(vec3(uv / .16, 1.)))), vec3(.62, .64, .66), ln); meA = ln * .9; roM = -.25 + ln * .1;
+  } else if(t == 47){
+    alb *= (.78 + .38 * fbm3(p * .55)) * (.9 + .2 * n3(p * 5.)); alb *= 1. - .3 * smoothstep(.55, .82, n3(vec3(p.x * 2., p.y * .14, p.z * 2.)));
+    float cr = smoothstep(.03, 0., abs(n3(p * 1.3 + 9.) - .5)); alb *= 1. - .45 * cr * md;
+    if(md > 0.) n = bumpN(n, p, 1.5, .25 * md, true); if(nr > 0.) n = bumpN(n, p, 9., .12 * nr, false); roM = .05;
+  } else if(t == 48){
+    float br = n3(vec3(uv.x * .7, uv.y * 55., 0.)); alb *= .9 + .14 * br; roM = -.04 + .1 * br;
+    if(nr > 0.) n = bumpN(n, p, 20., .03 * nr, false);
+  } else if(t >= 49 && t <= 53){
+    // surfaces that move (a vehicle): only fine grain here, because these are world-space; dust settles on whatever faces up
+    float up = smoothstep(.15, .95, n.y), d = clamp(up * (.3 + .55 * n3(p * 3.7)) + .08, 0., 1.); vec3 dc = uDC;
+    if(t == 49){ alb *= .93 + .14 * n3(p * 11.); alb = mix(alb, dc, d * .5); roM = d * .3; if(nr > 0.) n = bumpN(n, p, 24., .035 * nr, false); }
+    else if(t == 50){ alb *= .9 + .12 * n3(vec3(p.x * 30., p.y * 3., p.z * 30.)); float dd = d * .42; alb = mix(alb, dc, dd); roM = dd * .5; meM = 1. - dd; if(nr > 0.) n = bumpN(n, p, 26., .02 * nr, false); }
+    else if(t == 51){ alb *= .85 + .25 * n3(p * 17.); alb = mix(alb, dc * .5, clamp(.03 + d * .28, 0., 1.)); roM = .08; if(nr > 0.) n = bumpN(n, p, 18., .2 * nr, false); }
+    else if(t == 52){ n = bumpN(n, p, 17., .22 * (.4 + .6 * nr), false); alb *= .82 + .3 * n3(p * 9.); roM = .02; }
+    else { alb *= .9 + .1 * n3(p * 23.); alb = mix(alb, dc, d * .4); roM = d * .35 - .05; }
+  } else if(t == 54){
+    // standing water: dark and nearly a mirror; slow wind ripples drift across it (uRTm is seconds), an oily film here and there
+    vec3 q = p + vec3(uRTm * .32, 0., uRTm * .21), q2 = p * 1. - vec3(uRTm * .55, 0., -uRTm * .4);
+    n = bumpN(vec3(0., 1., 0.), q, 1.3, .07, true); n = bumpN(n, q2, 4.2, .05 * (.4 + .6 * nr), false);
+    float oil = smoothstep(.6, .8, fbm3(p * .25 + 5.)); alb = alb * (.55 + .2 * n3(p * .4)) + vec3(.012, .01, .004) * oil;
+    roM = -1.; meM = 0.; meA = 0.;
+  } else if(t == 55){
+    // asphalt: aggregate grain, old patches, cracks with tar in them; worn smoother where wheels and feet go
+    float ag = n3(p * 9.), ag2 = n3(p * 33.); alb *= (.78 + .34 * fbm3(p * .16)) * (.84 + .24 * ag) * (.93 + .14 * ag2);
+    float pat = smoothstep(.6, .64, fbm3(p * .08 + 4.)); alb *= mix(1., .7, pat);
+    float cr = smoothstep(.02, 0., abs(n3(p * .8 + 2.) - .5)) * (1. - pat * .7), cr2 = smoothstep(.012, 0., abs(n3(p * 2.7 + 6.) - .5)) * .6;
+    float crm = smoothstep(.5, .68, n3(p * .19 + 3.)); cr *= crm; cr2 *= crm; alb *= 1. - .6 * max(cr, cr2) * md;
+    if(md > 0.) n = bumpN(n, p, 2.2, .1 * md, true); if(nr > 0.) n = bumpN(n, p, 15., (.28 - pat * .12) * nr, false);
+    roM = .03 - .12 * pat - .1 * max(cr, cr2);
+  } else if(t == 56){
+    // brick in running bond (0.25 by 0.085 with 10 mm joints), every brick its own fired shade; soot streaks down the faces. Tops get plain grain
+    if(an.y > max(an.x, an.z)){ alb *= .85 + .3 * n3(p * 6.); roM = .05; }
+    else {
+      vec2 b = vec2(an.x > an.z ? p.z : p.x, p.y) / vec2(.25, .085); float row = floor(b.y); b.x += mod(row, 2.) * .5; vec2 id = floor(b), f = fract(b);
+      float jn = 1. - smoothstep(25., 70., z), mo = max(1. - smoothstep(.0, .045, min(f.x, 1. - f.x)), 1. - smoothstep(.0, .13, min(f.y, 1. - f.y))) * jn;
+      float sh = hs(vec3(id, 3.)), sh2 = hs(vec3(id, 9.));
+      vec3 br = alb * (.72 + .5 * sh) * mix(vec3(1.), vec3(.78, .74, .8), step(.82, sh2)) * (.9 + .2 * n3(p * 14.));
+      alb = mix(br, vec3(.16, .15, .135), mo);
+      alb *= 1. - .35 * smoothstep(.45, .8, n3(vec3(p.x * 1.1, p.y * .09, p.z * 1.1)));
+      if(nr > 0.){ n = bumpN(n, p, 13., (.14 + mo * .3) * nr, false); }
+      roM = .04 + mo * .06;
+    }
+  } else if(t == 57){
+    // weathered cast concrete: aggregate, formwork seams every 30 cm on walls, rain streaks down the faces, damp and soot blotches; no crack lines
+    float ag = n3(p * 6.5) * .5 + n3(p * 19.) * .5; alb *= (.8 + .32 * fbm3(p * .3)) * (.9 + .2 * ag);
+    if(an.y < .7){ float bf = smoothstep(.44, .5, abs(fract(p.y / .3) - .5)) * md; alb *= 1. - .1 * bf;
+      float st = n3(vec3((an.x > an.z ? p.z : p.x) * 2.1, p.y * .1, 1.)); alb *= 1. - .45 * smoothstep(.5, .82, st); }
+    alb *= 1. - .28 * smoothstep(.68, .9, fbm3(p * .8 + 4.));
+    alb *= (1. - .5 * smoothstep(.58, .86, fbm3(p * .09 + 2.))) * (.62 + .38 * smoothstep(-.6, 2.6, p.y));
+    if(md > 0.) n = bumpN(n, p, 2., .1 * md, true); if(nr > 0.) n = bumpN(n, p, 11., .16 * nr, false); roM = .06;
+  } else if(t == 58){
+    // bark: corky plates split by deep vertical fissures, dark in the cracks; wet moss and lichen climbing from the roots
+    vec2 bu = an.y > .75 ? p.xz : (an.x > an.z ? p.zy : p.xy); float f1 = n3(vec3(bu.x * 5.5, bu.y * .5, 3.)), f2 = n3(vec3(bu.x * 15., bu.y * 1.7, 7.));
+    float fis = 1. - smoothstep(0., .1, abs(f1 - .5)), ms = smoothstep(.5, .78, n3(p * 1.1 + 4.) * .55 + fbm3(p * .35) * .45) * (.35 + .65 * smoothstep(5., .5, p.y));
+    alb *= mix(1., .3, fis * md) * (.8 + .4 * f2) * (.82 + .36 * fbm3(p * .4)); alb = mix(alb, vec3(.028, .05, .018) * (.7 + .6 * n3(p * 6.)), ms);
+    if(md > 0.) n = bumpN(n, vec3(p.x, p.y * .12, p.z), 5., .55 * md * (1. - ms * .6), true); if(nr > 0.) n = bumpN(n, p, 13., .3 * nr, false);
+    roM = .14 - ms * .12;
+  } else if(t == 59){
+    // leaves: waxy, a little uneven, veins catching the light up close
+    alb *= .82 + .36 * n3(p * 2.6); roM = -.2; if(nr > 0.) n = bumpN(n, p, 9., .16 * nr, false);
+  } else if(t == 60){
+    // wet jungle mud: soft swells, slick films and standing puddles that mirror whatever light there is, fine wrinkles where it has dried a little
+    float pd = smoothstep(.56, .7, fbm3(p * .17 + 2.)); alb *= (.72 + .42 * fbm3(p * .25)) * (.86 + .26 * n3(p * 3.1)); alb *= mix(1., .5, pd);
+    if(md > 0.) n = bumpN(n, p, .9, .3 * md * (1. - pd), true); if(nr > 0.) n = bumpN(n, p, 7., .26 * nr * (1. - pd), false);
+    if(pd > .01){ vec3 q = p + vec3(uRTm * .2, 0., uRTm * .14); n = normalize(mix(n, bumpN(vec3(0., 1., 0.), q, 3.5, .03, true), pd)); }
+    roM = mix(-.12, -.85, pd);
+  }
+}
+
 // ---- cinematic (HDR) shading: output is linear light, tone-mapped later by the post stack
 vec3 rayDir(vec2 nd){
   float x1 = nd.x * uRes.x / (2. * uF), y1 = nd.y * uRes.y / (2. * uF), z1 = uRot.z + y1 * uRot.w;
@@ -551,6 +703,7 @@ vec3 skyHQ(vec3 dir){
   vec3 s = mix(uSky1, uSky0, pow(clamp(h, 0., 1.), .5)) / 255.;
   if(h < 0.) s = mix(uSky1 / 255., uAmbG * .5, clamp(-h * 5., 0., 1.));
   float sd = max(dot(dir, uLT), 0.);
+  if(uReal > 0.){ s = pow(max(s, vec3(0.)), vec3(2.2)); s += uSunC * (pow(sd, 7.) * .42 + pow(sd, 1.6) * .07) * (1. - clamp(h, 0., 1.) * .55) * uReal; }
   s += uSunC * (pow(sd, 1100.) * 10. + pow(sd, 40.) * .25 + pow(sd, 6.) * .12);
   if(uCloud > 0. && h > .01){
     vec2 p = dir.xz / (h + .08) * .7 + vec2(uTM * .0005, uTM * .0002);
@@ -579,9 +732,11 @@ vec4 shadeHQ(ivec2 ip, ivec2 mx, float d, vec2 nd, float by){
   float x1 = nd.x * z / (2. * uF / uRes.x), y1 = nd.y * z / (2. * uF / uRes.y), z1 = z * uRot.z + y1 * uRot.w;
   vec3 wp = vec3(x1 * uRot.x + z1 * uRot.y, y1 * uRot.z - z * uRot.w, -x1 * uRot.y + z1 * uRot.x) + uCam.xyz;
   vec3 V = normalize(uCam.xyz - wp), col;
-  if(em > .5) col = a.rgb * 2.2;
+  float roM = 0., meM = 1., meA = 0.;
+  if(em > .5) col = uReal > 0. ? pow(a.rgb, vec3(2.2)) * 3.2 : a.rgb * 2.2;
   else {
     vec3 alb = a.rgb;
+    if(uReal > 0.){ alb = pow(max(alb, vec3(0.)), vec3(2.2)); if(tx >= 40 && tx <= 60) realMat(tx, wp, z, n, alb, roM, meM, meA); if(mc <= .5) mc = 13.; }
     if(tx > 0 && tx < 10) alb *= tex(tx, wp, uTM);
     else if(tx >= 10 && tx < 30){ vec3 an = abs(n); vec2 uv = (an.y >= an.x && an.y >= an.z) ? wp.xz : (an.x > an.z ? wp.zy : wp.xy);
       float lod = clamp(floor(log2(max(z / 16., 1.))), 0., 4.); alb *= textureLod(uAtlas, vec3(uv * .5, float(tx - 10)), lod).rgb * 1.55; }
@@ -627,6 +782,7 @@ vec4 shadeHQ(ivec2 ip, ivec2 mx, float d, vec2 nd, float by){
     if(mc > .5){
       float cc = mc - 1., ro = clamp(mod(cc, 16.) / 15., .05, 1.), me = mod(floor(cc / 16.), 16.) / 15., co = floor(cc / 256.);
       ro = mix(ro, .1, wet);
+      if(uReal > 0.){ ro = clamp(ro + roM, .04, 1.); me = clamp(me * meM + meA, 0., 1.); }
       vec3 F0 = mix(vec3(.04), alb, me), dC = alb * (1. - me);
       float NoV = max(dot(n, V), 1e-3);
       vec3 Lo = brdf(n, V, uLT, F0, ro, dC) * uSunC * uAD.y * sh;
@@ -642,7 +798,10 @@ vec4 shadeHQ(ivec2 ip, ivec2 mx, float d, vec2 nd, float by){
     } else col = alb * L + spec;
   }
   float fog = (1. - exp(-z * uFogD)) * mix(1., exp(-max(0., wp.y) * .04), .6);
-  col = mix(col, uFogC, clamp(fog, 0., 1.));
+  vec3 fC = uFogC;
+  // photoreal: the haze is dust lit by the sun, so looking toward the sun it glows (forward scattering)
+  if(uReal > 0.){ float mu = max(dot(-V, uLT), 0.); fC = pow(max(uFogC, vec3(0.)), vec3(2.2)) + uSunC * (pow(mu, 8.) * .5 + pow(mu, 2.) * .09) * uReal; }
+  col = mix(col, fC, clamp(fog, 0., 1.));
   col = mix(col, uOut / 255., edge);
   return vec4(san(col), 1.);
 }
@@ -840,7 +999,7 @@ precision highp float; in vec2 vUV; out vec4 o;
 uniform sampler2D uS, uB, uQ, uR, uD, uE, uX, uK;
 uniform mat4 uRep; uniform float uMB, uRad, uStk, uMBn; uniform vec3 uStkC; uniform vec4 uShk;
 uniform float uExp, uBloom, uRays, uVig, uGrain, uTime, uSat, uCon, uCA, uFade, uHasR, uLens, uPix, uJit, uScan, uMono, uPulse; uniform vec3 uMonoC;
-uniform vec3 uRaysC, uLift, uGamma, uGain, uTint, uDof, uFadeC; uniform vec2 uRes;
+uniform vec3 uRaysC, uLift, uGamma, uGain, uTint, uDof, uFadeC; uniform vec2 uRes; uniform float uSharp;
 float lin(float d){ return 2. * .1 * 600. / ((600. + .1) - (d * 2. - 1.) * (600. - .1)); }
 float hsh(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 void main(){
@@ -853,6 +1012,9 @@ void main(){
   if(uShk.w > 0.){ vec2 dv = (uv - uShk.xy) * vec2(uRes.x / uRes.y, 1.); float dd = length(dv), ring = exp(-pow((dd - uShk.z) * 14., 2.)); uv -= normalize(dv + 1e-5) * vec2(uRes.y / uRes.x, 1.) * ring * uShk.w * .035;
     float sp = ring * uShk.w * .006; c = vec3(texture(uS, uv + vec2(sp, 0.)).r, texture(uS, uv).g, texture(uS, uv - vec2(sp, 0.)).b); }
   else if(uCA > 0.){ vec2 off = (uv - .5) * uCA; c = vec3(texture(uS, uv + off).r, texture(uS, uv).g, texture(uS, uv - off).b); } else c = texture(uS, uv).rgb;
+  // contrast-limited sharpening (Auto): lifts the detail TAA softens and the upscale blurs, clamped to the neighbours so it cannot ring
+  if(uSharp > 0. && uShk.w <= 0.){ vec2 px = 1. / uRes; vec3 sa = texture(uS, uv + vec2(px.x, 0.)).rgb, sb = texture(uS, uv - vec2(px.x, 0.)).rgb, sd = texture(uS, uv + vec2(0., px.y)).rgb, se = texture(uS, uv - vec2(0., px.y)).rgb;
+    vec3 mn = min(min(sa, sb), min(sd, se)), mx = max(max(sa, sb), max(sd, se)); c = clamp(c + (c - (sa + sb + sd + se) * .25) * uSharp * 2., min(mn, c), max(mx, c)); }
   // camera motion blur (reprojects depth with last frame's camera) plus an optional radial speed blur
   if(uMB > 0. || uRad > 0.){
     float dz = texture(uD, uv).r; vec4 pp = uRep * vec4(uv * 2. - 1., dz * 2. - 1., 1.); vec2 pv = pp.w > 1e-4 ? pp.xy / pp.w * .5 + .5 : uv;
@@ -946,7 +1108,10 @@ const GL_TILES=(()=>{const h=(x,y,q)=>{const v=Math.sin(x*127.1+y*311.7+q*74.7)*
   (x,y)=>{const r=y>>3,u=(x+(r&1)*8)%16,v=y%8;return(v<1||u<1)?.55:.82+.14*n2(x,y,22,8)+.12*(h(x>>4,r,23)-.5)}]})();                       // 24 brick
 function glAtlas(){const n=GL_TILES.length,d=new Uint8Array(n*64*64*4);GL_TILES.forEach((f,l)=>{for(let y=0;y<64;y++)for(let x=0;x<64;x++){const v=Math.max(0,Math.min(255,f(x,y)*170)),o=((l*64+y)*64+x)*4;d[o]=d[o+1]=d[o+2]=v;d[o+3]=255}});return{d,n}}
 function R3GL(g,W,H,opt){
- const sc=GFX.scale,dn=GFX.down,w=Math.round(W*sc/dn),h=Math.round(H*sc/dn),cvs=opt&&opt.canvas||document.createElement('canvas');cvs.width=w;cvs.height=h;
+ const sc=GFX.scale,dn=GFX.down,OW=Math.round(W*sc/dn),OH=Math.round(H*sc/dn),cvs=opt&&opt.canvas||document.createElement('canvas');
+ // Auto runs for a game page (the 2D canvas on top) and, when asked with opt.aq, for a renderer that draws straight into its own canvas (daynight.js apps)
+ const AQ=GFX.auto&&g&&!(opt&&opt.canvas)||opt&&opt.aq?AQG(GFX.aqStart(opt&&opt.aqKey),l=>GFX.aqSave(l,opt&&opt.aqKey)):null;let AF=AQ?AQL[AQ.lvl].f:1,LV=AQ?AQL[AQ.lvl]:null,AQT=0;
+ let w=Math.max(16,Math.round(OW*AF)),h=Math.max(16,Math.round(OH*AF));cvs.width=w;cvs.height=h;
  const gl=cvs.getContext('webgl2',{antialias:false,alpha:false,preserveDrawingBuffer:false,powerPreference:'high-performance'});
  if(!gl||!gl.getExtension('EXT_color_buffer_float'))return null;
  // programs are queued and only checked in settle(): asking for LINK_STATUS right away makes the driver compile one at a time
@@ -993,7 +1158,7 @@ function R3GL(g,W,H,opt){
  const KB=72,KR=96,KM={},KQ=[],KBD=new Float32Array(KB*2*4*KR),KBT=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,KBT);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA32F,KB*2,KR,0,gl.RGBA,gl.FLOAT,null);[gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER].forEach(k=>gl.texParameteri(gl.TEXTURE_2D,k,gl.NEAREST));
  let kUp=-1;const TXS={};
  const drawK=sh=>{if(!KQ.length)return;if(kUp!==fN){kUp=fN;gl.bindTexture(gl.TEXTURE_2D,KBT);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,KB*2,Math.min(KR,KQ.length),gl.RGBA,gl.FLOAT,KBD)}resetGS();
-  for(let i=0;i<KQ.length&&i<KR;i++){const q=KQ[i],M=q.M,mo=!!(M.mt&&q.mw),tx=!sh&&M.uv&&q.tex&&TXS[q.tex],p=variant('skin',GL_SK.v,sh?GL_SH.sf:tx?GL_SK.ft:GL_SH.gf,(sh?['SHADOW']:[]).concat(mo?['MORPH']:[]).concat(tx?['TEX']:[]).concat(M.smooth&&!sh&&!tx?['SMOOTHC']:[]));useP(p);useV(M.vao);
+  for(let i=0;i<KQ.length&&i<KR;i++){const q=KQ[i],M=q.M,mo=!!(M.mt&&q.mw),tsh=sh&&q.cutSh&&M.uv&&q.tex&&TXS[q.tex],tx=!sh&&M.uv&&q.tex&&TXS[q.tex]||tsh,p=variant('skin',GL_SK.v,sh?(tsh?GL_SK.sft:GL_SH.sf):tx?GL_SK.ft:GL_SH.gf,(sh?['SHADOW']:[]).concat(mo?['MORPH']:[]).concat(tx?['TEX']:[]).concat(M.smooth&&!sh&&!tx?['SMOOTHC']:[]));useP(p);useV(M.vao);
    if(tx){useT(7,TXS[q.tex].t);gl.uniform1i(Uc(p,'uTex'),7)}
    useT(5,KBT);gl.uniform1i(Uc(p,'uBones'),5);gl.uniform1i(Uc(p,'uRow'),i);if(!sh){gl.uniform3f(Uc(p,'uTint'),q.tint[0],q.tint[1],q.tint[2]);gl.uniform1f(Uc(p,'uEm'),q.em)}
    if(mo){useT(6,M.mt);gl.uniform1i(Uc(p,'uMorph'),6);const w=q.mw;gl.uniform4f(Uc(p,'uMW0'),w[0]||0,w[1]||0,w[2]||0,w[3]||0);gl.uniform4f(Uc(p,'uMW1'),w[4]||0,w[5]||0,w[6]||0,w[7]||0);gl.uniform1i(Uc(p,'uMWid'),M.mw);gl.uniform1i(Uc(p,'uMRows'),M.mr)}
@@ -1001,7 +1166,7 @@ function R3GL(g,W,H,opt){
  let fN=0;
  // ---- clustered lights: up to 128 per frame. Each frame the CPU bins every light's screen-space bounds into 32-pixel tiles (31 lights per tile).
  // light clusters: TSZ-pixel tiles x NZ depth slices, exponential from ZN to ZF (slice = ln(z/ZN) * ZK); index list CIW x CIH bytes
- const MAXL=128,TSZ=w>1600?64:32,TX=Math.ceil(w/TSZ),TY=Math.ceil(h/TSZ),NZ=16,ZN=.5,ZK=NZ/Math.log(600/ZN),NC=TX*TY*NZ,CIW=512,CIH=128,
+ let MAXL=128,TSZ=w>1600?64:32,TX=Math.ceil(w/TSZ),TY=Math.ceil(h/TSZ),NZ=16,ZN=.5,ZK=NZ/Math.log(600/ZN),NC=TX*TY*NZ,CIW=512,CIH=128,
   LDd=new Float32Array(MAXL*8),CGd=new Uint32Array(NC),CCn=new Uint16Array(NC),CId=new Uint8Array(CIW*CIH),LB=new Int16Array(MAXL*6),
   tLD=tex2(gl.RGBA32F,gl.RGBA,gl.FLOAT,MAXL*2,1,gl.NEAREST),tCG=tex2(gl.R32UI,gl.RED_INTEGER,gl.UNSIGNED_INT,TX,TY*NZ,gl.NEAREST),tCI=tex2(gl.R8UI,gl.RED_INTEGER,gl.UNSIGNED_BYTE,CIW,CIH,gl.NEAREST);
  // ---- cascaded shadow maps (cinematic mode): three 2048 layers, each a bounding sphere of one frustum slice, snapped to whole texels so edges do not shimmer
@@ -1097,7 +1262,7 @@ function R3GL(g,W,H,opt){
   const fx=R.fx,aS=fx&&fx.ambS||[.6,.7,.9],sC=fx&&fx.sunC||[1,1,1],lc=fx?[0,1,2].map(k=>aS[k]*R.A+sC[k]*R.D*.55*Math.max(.15,LT[1])):[0,0,0].map(()=>Math.min(1.2,R.A+R.D*.6));gl.uniform3f(Uc(pP,'uL'),lc[0],lc[1],lc[2]);
   gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tD);gl.uniform1i(Uc(pP,'uD'),0);
   gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.bindVertexArray(pvao);gl.drawArraysInstanced(gl.TRIANGLES,0,6,it.length);gl.disable(gl.BLEND);R.stats.parts=it.length};
- const FWQ=[],LP8=new Float32Array(32),LC8=new Float32Array(32),STR=13,F0=h*.95,NR=.1,FR=600,LT0=[.4,.8,-.35].map((v,i,a)=>v/Math.hypot(...a));let F=F0,LT=LT0;
+ const FWQ=[],LP8=new Float32Array(32),LC8=new Float32Array(32),STR=13,NR=.1,FR=600,LT0=[.4,.8,-.35].map((v,i,a)=>v/Math.hypot(...a));let F0=h*.95,F=F0,LT=LT0;
  let vb=new Float32Array(STR*60000),vn=0,cx=0,cy=0,cz=0,cw=1,sw=0,cp=1,sp=0,sk=[[20,28,60],[120,170,220]],lt=[],sh=[];
  const inv4=m=>{const a=m,o=new Array(16);o[0]=a[5]*a[10]*a[15]-a[5]*a[11]*a[14]-a[9]*a[6]*a[15]+a[9]*a[7]*a[14]+a[13]*a[6]*a[11]-a[13]*a[7]*a[10];o[4]=-a[4]*a[10]*a[15]+a[4]*a[11]*a[14]+a[8]*a[6]*a[15]-a[8]*a[7]*a[14]-a[12]*a[6]*a[11]+a[12]*a[7]*a[10];
   o[8]=a[4]*a[9]*a[15]-a[4]*a[11]*a[13]-a[8]*a[5]*a[15]+a[8]*a[7]*a[13]+a[12]*a[5]*a[11]-a[12]*a[7]*a[9];o[12]=-a[4]*a[9]*a[14]+a[4]*a[10]*a[13]+a[8]*a[5]*a[14]-a[8]*a[6]*a[13]-a[12]*a[5]*a[10]+a[12]*a[6]*a[9];
@@ -1119,8 +1284,10 @@ function R3GL(g,W,H,opt){
    const vbo=gl.createBuffer(),vao=gl.createVertexArray();gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,vbo);gl.bufferData(gl.ARRAY_BUFFER,d,gl.STATIC_DRAW);[[0,3,0],[1,3,3],[2,3,6],[3,4,9],[4,4,13],[5,4,17]].concat(uv?[[6,2,21]]:[]).forEach(([l,n,o])=>{gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,n,gl.FLOAT,false,st*4,o*4)});gl.bindVertexArray(null);
    const M={vao,vbo,vc,nb:m.nb||KB,uv,tex:m.tex||null,smooth:!!m.smooth};if(m.T&&m.T.length){const W=Math.min(2048,vc),rows=Math.ceil(vc/W),D=new Float32Array(W*rows*m.T.length*4);m.T.forEach((T,t)=>{for(let i=0;i<vc;i++){const o=((t*rows+Math.floor(i/W))*W+(i%W))*4;D[o]=T[i*3];D[o+1]=T[i*3+1];D[o+2]=T[i*3+2]}});
     M.mt=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,M.mt);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA32F,W,rows*m.T.length,0,gl.RGBA,gl.FLOAT,D);[gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER].forEach(k=>gl.texParameteri(gl.TEXTURE_2D,k,gl.NEAREST));M.mw=W;M.mr=rows}return KM[key]=M},
+  // free a skinned mesh a game no longer needs (call between frames, before any skinDraw of the frame)
+  skinFree(key){const M=KM[key];if(!M)return;gl.deleteBuffer(M.vbo);gl.deleteVertexArray(M.vao);if(M.mt)gl.deleteTexture(M.mt);delete KM[key]},
   // dq: Float32Array of 8 floats per bone (real xyzw, dual xyzw); mw: up to 8 morph weights; tint multiplies vertex colour; em lights it up
-  skinDraw(key,dq,o){const M=KM[key];if(!M||KQ.length>=KR)return false;o=o||{};KBD.set(dq.subarray?dq.subarray(0,Math.min(dq.length,KB*8)):dq.slice(0,KB*8),KQ.length*KB*8);KQ.push({M,mw:o.mw||null,tint:o.tint||[1,1,1],em:o.em||0,tex:o.tex||M.tex});return true},
+  skinDraw(key,dq,o){const M=KM[key];if(!M||KQ.length>=KR)return false;o=o||{};KBD.set(dq.subarray?dq.subarray(0,Math.min(dq.length,KB*8)):dq.slice(0,KB*8),KQ.length*KB*8);KQ.push({M,mw:o.mw||null,tint:o.tint||[1,1,1],em:o.em||0,tex:o.tex||M.tex,cutSh:o.cutSh?1:0});return true},
   // textures by key, for UV-mapped meshes (skinMesh m.tex or skinDraw o.tex): an image/bitmap/canvas, or {ktx2: ArrayBuffer} for GPU-compressed data
   texUpdate(key,src){const T=TXS[key];if(!T||!src||src.ktx2)return this.texture(key,src);gl.bindTexture(gl.TEXTURE_2D,T.t);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,src);gl.generateMipmap(gl.TEXTURE_2D);return T.info},
   texture(key,src){if(TXS[key])return TXS[key].info;if(!src)return null;const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);let info;
@@ -1152,7 +1319,7 @@ function R3GL(g,W,H,opt){
   light(x,y,z,r,gg,b,rad,I){if(lt.length<MAXL)lt.push([x,y,z,r,gg,b,rad,I||1])},
   clear(){vn=0;inn=0;lt.length=0;RS.forEach(S=>S.n=0);BQ.length=0;KQ.length=0;FWQ.length=0},
   // a custom pass for this frame: fn(ctx) runs after lighting, before particles (see the forward passes in the frame)
-  forward(fn){FWQ.push(fn)},
+  forward(fn,kind){if(kind)fn.aqk=kind;FWQ.push(fn)},
   // N (optional): one outward normal per vertex for smooth shading; without it the face is flat-shaded.
   poly(P,col,id,ctr,em,tx,N){if(!P||P.length<3)return;const a=P[0];let nx=0,ny=0,nz=0;for(let i=0;i<P.length;i++){const q=P[i],r=P[(i+1)%P.length];nx+=(q[1]-r[1])*(q[2]+r[2]);ny+=(q[2]-r[2])*(q[0]+r[0]);nz+=(q[0]-r[0])*(q[1]+r[1])}
    const nl=Math.hypot(nx,ny,nz);if(!(nl>1e-9))return;nx/=nl;ny/=nl;nz/=nl;const r=ctr||[cx,cy,cz],d=(a[0]-r[0])*nx+(a[1]-r[1])*ny+(a[2]-r[2])*nz;
@@ -1181,9 +1348,9 @@ function R3GL(g,W,H,opt){
    const ca=Math.cos(s.a[0]),sa=Math.sin(s.a[0]),cb=Math.cos(s.a[1]),sb=Math.sin(s.a[1]);R.poly(s.l.map(q=>{const y=q[1]*ca-q[2]*sa,z0=q[1]*sa+q[2]*ca,x=q[0]*cb+z0*sb,z=-q[0]*sb+z0*cb;return[s.p[0]+x,s.p[1]+y,s.p[2]+z]}),s.c,900+(k%60))})},
   vis(x,z,r){const dx=x-cx,dz=z-cz;if(dx*dx+dz*dz<r*r)return true;const f=dx*sw+dz*cw,l=dx*cw-dz*sw;return f>-r&&Math.abs(l)<=(f+r)*(w/2/F)*1.2+r},
   proj(p){const x=p[0]-cx,y=p[1]-cy,z=p[2]-cz,x1=x*cw-z*sw,z1=x*sw+z*cw,y1=y*cp+z1*sp,z2=-y*sp+z1*cp;return z2<.1?null:[(w/2+x1/z2*F)*W/w,(h/2-y1/z2*F)*H/h,z2]},
-  flush(o){if(R.sun){const l=Math.hypot(...R.sun)||1;LT=R.sun.map(v=>v/l)}else LT=LT0;if(R.wind)fxp.wind=R.wind;
+  flush(o){if(OFF&&g){AQT=0;R.offscreen=1;return}R.offscreen=0;aqTick();if(R.sun){const l=Math.hypot(...R.sun)||1;LT=R.sun.map(v=>v/l)}else LT=LT0;if(R.wind)fxp.wind=R.wind;
    const T=[1,0,0,-cx,0,1,0,-cy,0,0,1,-cz,0,0,0,1],Ry=[cw,0,-sw,0,0,1,0,0,sw,0,cw,0,0,0,0,1],Rx=[1,0,0,0,0,cp,sp,0,0,-sp,cp,0,0,0,0,1],k1=(FR+NR)/(FR-NR),k2=-2*FR*NR/(FR-NR),
-    Pm=[2*F/w,0,0,0,0,2*F/h,0,0,0,0,k1,k2,0,0,1,0],VPr=mul(Pm,mul(Rx,mul(Ry,T))),TAA=!!(R.fx&&R.fx.taa),hal=(i,b)=>{let f=1,r=0;while(i>0){f/=b;r+=f*(i%b);i=Math.floor(i/b)}return r},ji=(fN%8)+1,
+    Pm=[2*F/w,0,0,0,0,2*F/h,0,0,0,0,k1,k2,0,0,1,0],VPr=mul(Pm,mul(Rx,mul(Ry,T))),TAA=!!(R.fx&&R.fx.taa)&&!(LV&&LV.taa===0),hal=(i,b)=>{let f=1,r=0;while(i>0){f/=b;r+=f*(i%b);i=Math.floor(i/b)}return r},ji=(fN%8)+1,
     JX=TAA?(hal(ji,2)-.5)*2/w:0,JY=TAA?(hal(ji,3)-.5)*2/h:0,PmJ=TAA?[2*F/w,0,JX,0,0,2*F/h,JY,0,0,0,k1,k2,0,0,1,0]:Pm,VP=tp(TAA?mul(PmJ,mul(Rx,mul(Ry,T))):VPr);
    // occlusion cut-out (GL_OCC): where the followed character is on screen, how big, and the depth limits
    OCC.fill(0);{const f=R.focus;if(f&&f.length>=3&&R.occ!==0){const r=VPr,pj=(x,y,z)=>{const X=r[0]*x+r[1]*y+r[2]*z+r[3],Y=r[4]*x+r[5]*y+r[6]*z+r[7],Z=r[8]*x+r[9]*y+r[10]*z+r[11],W=r[12]*x+r[13]*y+r[14]*z+r[15];return W>.05?[(X/W*.5+.5)*w,(Y/W*.5+.5)*h,Z/W*.5+.5]:null},
@@ -1200,7 +1367,7 @@ function R3GL(g,W,H,opt){
    let LVP=new Array(16).fill(0);LVP[0]=LVP[5]=LVP[10]=LVP[15]=1;
    const useIBL=!!(R.fx&&R.fx.ibl>0);if(useIBL){const I=iblInit(),P=probeP||[cx+sw*3,Math.max(1,cy),cz+cw*3],sig=BQ.map(B=>B.key).join(',')+'|'+P.map(v=>v.toFixed(1))+'|'+LT.map(v=>v.toFixed(2))+'|'+sk.join();
     if(I.cool>0)I.cool--;if((sig!==I.sig&&I.cool<=0)||probeForce){if(!probeP)probeP=P;captureEnv(probeP,drawB);I.sig=sig;I.cool=30;probeForce=0}}
-   const useCSM=!!(R.fx&&R.shadow&&R.fx.csm!==0);
+   const useCSM=!!(R.fx&&R.shadow&&R.fx.csm!==0)&&!(LV&&LV.csm===0);
    if(R.shadow){const ext=R.shadowR,fx=sw,fz=cw,foc=[cx+fx*ext*.5,0,cz+fz*ext*.5],dist=ext*2,eye=[foc[0]+LT[0]*dist,foc[1]+LT[1]*dist,foc[2]+LT[2]*dist],f=[-LT[0],-LT[1],-LT[2]],up0=Math.abs(f[1])>.99?[1,0,0]:[0,1,0];
     const cr=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],nm=a=>{const l=Math.hypot(...a);return a.map(v=>v/l)},dt=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],rt=nm(cr(f,up0)),up=cr(rt,f),zn=1,zf=dist*2,kk=2/(zf-zn);
     LVP=tp([rt[0]/ext,rt[1]/ext,rt[2]/ext,-dt(rt,eye)/ext,up[0]/ext,up[1]/ext,up[2]/ext,-dt(up,eye)/ext,f[0]*kk,f[1]*kk,f[2]*kk,(-dt(f,eye)-zn)*kk-1,0,0,0,1]);
@@ -1216,18 +1383,18 @@ function R3GL(g,W,H,opt){
    const FX=R.fx,P=FX?postInit():null,fv=(k,d)=>FX[k]===undefined?d:FX[k];gl.bindFramebuffer(gl.FRAMEBUFFER,FX?P.fL:null);gl.viewport(0,0,w,h);gl.disable(gl.DEPTH_TEST);gl.useProgram(pQ);
    [[tA,'uA',0],[tM,'uM',1],[tCI,'uCI',2],[tD,'uD',3],[tS,'uSh',4],[tCG,'uCG',7]].forEach(([t,n,i])=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,t);gl.uniform1i(U(pQ,n),i)});gl.activeTexture(gl.TEXTURE0+5);gl.bindTexture(gl.TEXTURE_2D_ARRAY,tAt);gl.uniform1i(U(pQ,'uAtlas'),5);
    const u2=(n,a,b)=>gl.uniform2f(U(pQ,n),a,b),u1=(n,a)=>gl.uniform1f(U(pQ,n),a),u3=(n,v)=>gl.uniform3f(U(pQ,n),v[0],v[1],v[2]);
-   u2('uRes',w,h);gl.uniform4f(U(pQ,'uCam'),cx,cy,cz,0);gl.uniform4f(U(pQ,'uRot'),cw,sw,cp,sp);u1('uF',F);u2('uAD',R.A,R.D);u1('uFog',R.fog);u1('uHF',R.hfog);u1('uAO',R.ao);u1('uTM',R.t);u1('uDS',R.pix);u1('uTh',R.line);
+   u2('uRes',w,h);gl.uniform4f(U(pQ,'uCam'),cx,cy,cz,0);gl.uniform4f(U(pQ,'uRot'),cw,sw,cp,sp);u1('uF',F);u2('uAD',R.A,R.D);u1('uFog',R.fog);u1('uHF',R.hfog);u1('uAO',LV&&LV.ao===0?0:R.ao);u1('uTM',R.t);u1('uDS',R.pix);u1('uTh',R.line);
    u1('uShOn',R.shadow?1:0);u1('uQ',R.q565?1:0);u1('uShT',1/SM*1.2);u3('uLT',LT);u3('uSky0',sk[0]);u3('uSky1',sk[1]);u3('uOut',o);gl.uniform1i(U(pQ,'uLN'),Math.min(8,lt.length));gl.uniformMatrix4fv(U(pQ,'uLVP'),false,LVP);
    const lp=LP8.fill(0),lc=LC8.fill(0);for(let i=0;i<Math.min(8,lt.length);i++){const L=lt[i];lp[i*4]=L[0];lp[i*4+1]=L[1];lp[i*4+2]=L[2];lp[i*4+3]=L[6];lc[i*4]=L[3];lc[i*4+1]=L[4];lc[i*4+2]=L[5];lc[i*4+3]=L[7]}gl.uniform4fv(U(pQ,'uLP[0]'),lp);gl.uniform4fv(U(pQ,'uLC[0]'),lc);
    gl.activeTexture(gl.TEXTURE0+8);gl.bindTexture(gl.TEXTURE_2D_ARRAY,useCSM?CS.t:null);gl.uniform1i(U(pQ,'uShA'),8);gl.activeTexture(gl.TEXTURE0);
    gl.uniform4f(U(pQ,'uCSp'),useCSM?CS.sp[0]:0,useCSM?CS.sp[1]:0,useCSM?CS.sp[2]:0,useCSM?1:0);if(useCSM){gl.uniformMatrix4fv(U(pQ,'uCV[0]'),false,CS.MA);gl.uniform3f(U(pQ,'uCTx'),CS.tx[0],CS.tx[1],CS.tx[2]);gl.uniform1f(U(pQ,'uCSz'),SMC)}
    gl.activeTexture(gl.TEXTURE0+9);gl.bindTexture(gl.TEXTURE_CUBE_MAP,useIBL?IB.tP:null);gl.uniform1i(U(pQ,'uEnv'),9);gl.activeTexture(gl.TEXTURE0+10);gl.bindTexture(gl.TEXTURE_2D,useIBL?IB.lut:null);gl.uniform1i(U(pQ,'uBRDF'),10);gl.activeTexture(gl.TEXTURE0);
    gl.uniform4f(U(pQ,'uIbl'),useIBL?Math.min(1,R.fx.ibl):0,useIBL?(R.fx.iblD===undefined?.6:R.fx.iblD):0,EM-1,0);if(useIBL){gl.uniform3fv(U(pQ,'uSH[0]'),IB.sh);const b=probeBox;gl.uniform1f(U(pQ,'uPbBox'),b?1:0);if(b){gl.uniform3f(U(pQ,'uPbMin'),b[0],b[1],b[2]);gl.uniform3f(U(pQ,'uPbMax'),b[3],b[4],b[5]);gl.uniform3f(U(pQ,'uPbPos'),probeP[0],probeP[1],probeP[2])}}
-   u1('uHQ',FX?1:0);if(FX){R.stats.lightOverflow=binLights(fv('wet',0)>0);gl.activeTexture(gl.TEXTURE0+6);gl.bindTexture(gl.TEXTURE_2D,tLD);gl.uniform1i(U(pQ,'uLD'),6);gl.activeTexture(gl.TEXTURE0+7);gl.bindTexture(gl.TEXTURE_2D,tCG);gl.uniform1i(U(pQ,'uCG'),7);gl.activeTexture(gl.TEXTURE0+2);gl.bindTexture(gl.TEXTURE_2D,tCI);gl.uniform1i(U(pQ,'uCI'),2);gl.uniform1i(U(pQ,'uTS'),TSZ);gl.uniform1i(U(pQ,'uTY'),TY);gl.uniform1i(U(pQ,'uNZ'),NZ);gl.uniform2f(U(pQ,'uCZ'),ZN,ZK);gl.activeTexture(gl.TEXTURE0);u1('uWet',fv('wet',0));u3('uSunC',fv('sunC',[1,1,1]));u3('uAmbS',fv('ambS',[.6,.7,.9]));u3('uAmbG',fv('ambG',[.45,.4,.35]));u3('uFogC',fv('fogC',sk[1].map(v=>v/255)));u1('uFogD',fv('fogD',.004));u1('uOutA',fv('outline',.5));u1('uCloud',fv('clouds',0));u1('uStar',fv('stars',0))}
+   u1('uHQ',FX?1:0);if(FX){R.stats.lightOverflow=binLights(fv('wet',0)>0);gl.activeTexture(gl.TEXTURE0+6);gl.bindTexture(gl.TEXTURE_2D,tLD);gl.uniform1i(U(pQ,'uLD'),6);gl.activeTexture(gl.TEXTURE0+7);gl.bindTexture(gl.TEXTURE_2D,tCG);gl.uniform1i(U(pQ,'uCG'),7);gl.activeTexture(gl.TEXTURE0+2);gl.bindTexture(gl.TEXTURE_2D,tCI);gl.uniform1i(U(pQ,'uCI'),2);gl.uniform1i(U(pQ,'uTS'),TSZ);gl.uniform1i(U(pQ,'uTY'),TY);gl.uniform1i(U(pQ,'uNZ'),NZ);gl.uniform2f(U(pQ,'uCZ'),ZN,ZK);gl.activeTexture(gl.TEXTURE0);u1('uWet',fv('wet',0));u3('uSunC',fv('sunC',[1,1,1]));u3('uAmbS',fv('ambS',[.6,.7,.9]));u3('uAmbG',fv('ambG',[.45,.4,.35]));u3('uFogC',fv('fogC',sk[1].map(v=>v/255)));u1('uFogD',fv('fogD',.004));u1('uOutA',fv('outline',.5));u1('uCloud',fv('clouds',0));u1('uStar',fv('stars',0));u1('uReal',fv('real',0));u1('uRTm',(R.t||0)/60);u3('uDC',fv('dustC',[.36,.17,.1]))}
    gl.bindVertexArray(qvao);gl.drawArrays(gl.TRIANGLES,0,3);
    // custom forward passes (daynight.js water and the like), after lighting and before particles: they get the scene's depth and lit colour
    if(FWQ.length){const P2=FX?P:null,ctx={gl,VP,w,h,tD,fG,fbo:P2?P2.fL:null,color:P2?P2.tL:null,cam:[cx,cy,cz],sun:LT,sky:sk,sunC:FX?fv('sunC',[1,1,1]):[1,1,1],ambS:FX?fv('ambS',[.6,.7,.9]):[.6,.7,.9],ambG:FX?fv('ambG',[.45,.4,.35]):[.45,.4,.35],A:R.A,D:R.D,fogD:FX?fv('fogD',.004):.004,fogC:FX?fv('fogC',sk[1].map(v=>v/255)):sk[1].map(v=>v/255),t:(R.t||0)/60,near:NR,far:FR,hq:!!FX};
-    for(const f of FWQ.splice(0)){try{f(ctx)}catch(e){console.error(e)}}resetGS();gl.bindFramebuffer(gl.FRAMEBUFFER,FX?P.fL:null);gl.viewport(0,0,w,h);gl.disable(gl.DEPTH_TEST);gl.depthMask(true);gl.disable(gl.BLEND);gl.disable(gl.CULL_FACE);gl.bindVertexArray(null);gl.activeTexture(gl.TEXTURE0)}
+    for(const f of FWQ.splice(0)){if(LV&&(LV.haze===0||LV.refl===0||LV.face===0)&&LV[f.aqk||aqKind(f)]===0)continue;try{f(ctx)}catch(e){console.error(e)}}resetGS();gl.bindFramebuffer(gl.FRAMEBUFFER,FX?P.fL:null);gl.viewport(0,0,w,h);gl.disable(gl.DEPTH_TEST);gl.depthMask(true);gl.disable(gl.BLEND);gl.disable(gl.CULL_FACE);gl.bindVertexArray(null);gl.activeTexture(gl.TEXTURE0)}
    drawParts(VP);
    if(FX){const hx=1/P.hw,hy=1/P.hh;
     // camera reprojection (last frame's camera, unjittered): shared by TAA and motion blur; skipped on cuts
@@ -1252,9 +1419,29 @@ function R3GL(g,W,H,opt){
     pass(aa?P.fO:null,w,h,P.pC,[[SRC,'uS'],[P.tH0,'uB'],[P.tQ0,'uQ'],[P.tH1,'uR'],[tD,'uD'],[P.tE0,'uE'],[P.tX0,'uX'],[P.tK0,'uK']],p=>{const f1=(n,v)=>gl.uniform1f(Uc(p,n),v),f3=(n,v)=>gl.uniform3f(Uc(p,n),v[0],v[1],v[2]);
      gl.uniformMatrix4fv(Uc(p,'uRep'),false,rep||[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);const sk=fv('shock',null);gl.uniform4f(Uc(p,'uShk'),sk?sk[0]:0,sk?sk[1]:0,sk?sk[2]:0,sk?sk[3]:0);f1('uMB',mb);f1('uMBn',fv('mbNear',0));f1('uRad',fv('rad',0));f1('uStk',stk);f3('uStkC',fv('streakC',[.45,.7,1.25]));
      f1('uExp',fv('exp',1));f1('uBloom',fv('bloom',.5));f1('uRays',ry);f1('uHasR',hasR);f1('uVig',fv('vig',.3));f1('uGrain',fv('grain',.03));f1('uTime',R.t||0);f1('uSat',fv('sat',1));f1('uCon',fv('con',1));f1('uCA',fv('ca',0));f1('uFade',fv('fade',0));f1('uLens',fv('lens',0));f1('uPix',fv('pix',0)*(w/800));f1('uJit',fv('jit',0));f1('uScan',fv('scan',0));f1('uMono',fv('mono',0));f1('uPulse',fv('pulse',0));f3('uMonoC',fv('monoC',[1,1,1]));
-     f3('uRaysC',fv('raysC',sC.map(v=>v*.5)));f3('uLift',fv('lift',[0,0,0]));f3('uGamma',fv('gamma',[1,1,1]));f3('uGain',fv('gain',[1,1,1]));f3('uTint',fv('tint',[1,1,1]));f3('uFadeC',fv('fadeC',[0,0,0]));f3('uDof',dof||[0,1,0]);gl.uniform2f(Uc(p,'uRes'),w,h)});
+     f3('uRaysC',fv('raysC',sC.map(v=>v*.5)));f3('uLift',fv('lift',[0,0,0]));f3('uGamma',fv('gamma',fv('real',0)?[2.2,2.2,2.2]:[1,1,1]));f3('uGain',fv('gain',[1,1,1]));f3('uTint',fv('tint',[1,1,1]));f3('uFadeC',fv('fadeC',[0,0,0]));f3('uDof',dof||[0,1,0]);gl.uniform2f(Uc(p,'uRes'),w,h);f1('uSharp',AQ?fv('sharp',AF<.99?.5:TAA?.25:0):0)});
     if(aa)pass(null,w,h,P.pF,[[P.tO,'uT']],p=>gl.uniform2f(Uc(p,'uPx'),1/w,1/h))}else{pVP=null;pCam=null}
-   if(!g)return;g.imageSmoothingEnabled=false;g.drawImage(cvs,0,0,W,H);if(GFX.stats){const t=R.stats;g.fillStyle='rgba(0,0,0,.6)';g.fillRect(4,4,330,18);g.fillStyle='#5dffa0';g.font='11px monospace';g.textAlign='left';g.fillText(GFX.label()+' '+w+'x'+h+' · tris '+(t.tris|0)+' · inst '+t.boxes+'+'+t.round+' · fx '+(t.parts||0)+' · draws '+t.draws,8,17)}}};
+   if(!g)return;g.imageSmoothingEnabled=!!AQ&&w<g.canvas.width-1;if(g.imageSmoothingEnabled)g.imageSmoothingQuality='high';g.drawImage(cvs,0,0,W,H);if(GFX.stats){const t=R.stats;g.fillStyle='rgba(0,0,0,.6)';g.fillRect(4,4,330,18);g.fillStyle='#5dffa0';g.font='11px monospace';g.textAlign='left';g.fillText(GFX.label()+(AQ?' L'+AQ.lvl+' '+Math.round(AQ.fps)+'fps':'')+' '+w+'x'+h+' · tris '+(t.tris|0)+' · inst '+t.boxes+'+'+t.round+' · fx '+(t.parts||0)+' · draws '+t.draws,8,17)}}};
+
+ // ---- Auto quality: resize the screen-sized targets in place (texImage2D on the same textures keeps every framebuffer that holds them), the
+ //      light clusters, the focal length, the post chain and the TAA history; programs, meshes, baked geometry and textures stay as they are
+ // ---- while the game is scrolled out of sight (the page is being read) the GPU rests: the game keeps running, nothing is drawn until it is back
+ let OFF=0;if(g&&g.canvas&&typeof IntersectionObserver!=='undefined')try{new IntersectionObserver(es=>{for(const e of es)OFF=e.isIntersecting?0:1},{threshold:0}).observe(g.canvas)}catch(e){}
+ let AQN=0;const re2=(t,ifmt,fmt,type,tw,th)=>{gl.bindTexture(gl.TEXTURE_2D,t);gl.texImage2D(gl.TEXTURE_2D,0,ifmt,tw,th,0,fmt,type,null)};
+ R.resize=(nw,nh)=>{nw=Math.max(16,Math.round(nw));nh=Math.max(16,Math.round(nh));if(nw===w&&nh===h)return false;w=nw;h=nh;cvs.width=w;cvs.height=h;gl.activeTexture(gl.TEXTURE0+15);
+  re2(tA,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,w,h);re2(tM,gl.RGBA16UI,gl.RGBA_INTEGER,gl.UNSIGNED_SHORT,w,h);re2(tD,gl.DEPTH_COMPONENT24,gl.DEPTH_COMPONENT,gl.UNSIGNED_INT,w,h);
+  TX=Math.ceil(w/TSZ);TY=Math.ceil(h/TSZ);NC=TX*TY*NZ;CGd=new Uint32Array(NC);CCn=new Uint16Array(NC);re2(tCG,gl.R32UI,gl.RED_INTEGER,gl.UNSIGNED_INT,TX,TY*NZ);
+  F0=h*.95;F=F0*(R.zoom||1);
+  if(PO){const P=PO,H16=(t,a,b)=>re2(t,gl.RGBA16F,gl.RGBA,gl.HALF_FLOAT,a,b);P.hw=Math.max(1,w>>1);P.hh=Math.max(1,h>>1);P.qw=Math.max(1,w>>2);P.qh=Math.max(1,h>>2);P.ew=Math.max(1,w>>3);P.eh=Math.max(1,h>>3);P.xw=Math.max(1,w>>4);P.xh=Math.max(1,h>>4);
+   H16(P.tL,w,h);H16(P.tH0,P.hw,P.hh);H16(P.tH1,P.hw,P.hh);H16(P.tQ0,P.qw,P.qh);H16(P.tQ1,P.qw,P.qh);H16(P.tE0,P.ew,P.eh);H16(P.tE1,P.ew,P.eh);H16(P.tX0,P.xw,P.xh);H16(P.tX1,P.xw,P.xh);H16(P.tK0,P.ew,P.eh);H16(P.tK1,P.ew,P.eh);re2(P.tO,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,w,h)}
+  if(TT){for(const t of TT.t)re2(t,gl.RGBA16F,gl.RGBA,gl.HALF_FLOAT,w,h);TT.ok=0}pVP=null;pCam=null;
+  gl.bindTexture(gl.TEXTURE_2D,null);gl.activeTexture(gl.TEXTURE0);resetGS();AQN++;return true};
+ // the level the game is at, for games that want to drop their own extras too (R.aq.lvl, R.aq.f, and the effect switches)
+ R.aq=AQ?Object.assign({lvl:AQ.lvl,fps:0},AQL[AQ.lvl]):null;
+ // a test or a settings page can pin a level: R.aqSet(n); R.aqSet(-1) hands it back to the governor
+ R.aqSet=n=>{if(!AQ)return;AQ.pin=n>=0?Math.min(AQL.length-1,n|0):undefined;if(AQ.pin!==undefined){AQ.lvl=AQ.pin;aqApply()}};
+ function aqApply(){LV=AQL[AQ.lvl];AF=LV.f;R.resize(OW*AF,OH*AF);R.aq=Object.assign({lvl:AQ.lvl,fps:AQ.fps,resized:AQN},LV);GFX.aqNow=R.aq}
+ function aqTick(){if(!AQ)return;GFX.aqNow=R.aq;if(!R.fx||AQ.pin!==undefined){AQT=0;return}const now=performance.now();if(AQT&&AQ.feed(now-AQT))aqApply();else if(R.aq)R.aq.fps=AQ.fps;AQT=now}
  return R}
 // ======================================================================= skin3d (GPU skinning, glTF)
 // skin3d.js — K3: GPU skinning on the CPU side.
@@ -1589,7 +1776,7 @@ return{Swarm,World,steer,spin,wrap,placements,onSeg,textPoints,version:'1.0.0'};
 // Angles are radians. Yaw turns right, positive pitch tilts down, roll tips the right side down.
 // Colours: '#ff3ea5', '#f3a', 'rgb(255,62,165)', 0xff3ea5, [255,62,165] or a name such as 'pink'.
 // ============================================================================================================
-const DN = { version: '1.4.0' };
+const DN = { version: '1.5.0' };
 
 // ---------------------------------------------------------------- small helpers
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
@@ -2270,7 +2457,10 @@ class App extends Emitter {
         this._track = trackGL(gl); this._track.free();
         const keep = [GFX.scale, GFX.down, GFX.hd];
         GFX.scale = this._scale(W, H); GFX.down = 1; GFX.hd = true;
-        try { this.R = R3GL(null, W, H, { canvas: this.canvas }); } finally { GFX.scale = keep[0]; GFX.down = keep[1]; GFX.hd = keep[2]; }
+        // quality 'auto' (the default) also runs the renderer's governor: it holds 50 fps by lowering the drawing size and the costliest effects a step at a time,
+        // and raises them again when there is room; each app remembers its step on this device (options.id names it, or the page's path). autoQuality: false keeps the size fixed.
+        const aq = this.quality === 'auto' && this.options.autoQuality !== false, aqKey = 'dn:' + (this.options.id || (typeof location !== 'undefined' ? location.pathname : ''));
+        try { this.R = R3GL(null, W, H, { canvas: this.canvas, aq, aqKey }); } finally { GFX.scale = keep[0]; GFX.down = keep[1]; GFX.hd = keep[2]; }
         this.gpu = true; this.gl = gl;
         if (!this._glEv) {
           this._glEv = true;
@@ -2295,6 +2485,10 @@ class App extends Emitter {
     for (const m of this._models) this._uploadModel(m);
     this.emit('rebuild', this.R);
   }
+  // where Auto stands: { lvl (0 best to 8), f (drawing size as a share), fps, and the effects it has switched off }, or null when the size is fixed
+  get qualityInfo() { return this.R && this.R.aq ? Object.assign({}, this.R.aq) : null; }
+  // pin Auto to a step (0 to 8), or hand it back to the governor with -1
+  setQualityLevel(n) { if (this.R && this.R.aqSet) this.R.aqSet(n); return this; }
   _fail(msg) { const d = document.createElement('div'); d.className = 'dn-fallback'; d.textContent = msg; this.el.appendChild(d); }
   _queueResize() {
     clearTimeout(this._rz);
@@ -2523,7 +2717,7 @@ class App extends Emitter {
   // ---------- utilities
   snapshot(type, quality) { this.render(); return this.canvas.toDataURL(type || 'image/png', quality); }
   get fps() { return this._fps; }
-  stats() { return Object.assign({ fps: Math.round(this._fps), gpu: this.gpu, width: this.W, height: this.H, objects: this._count() }, this.R && this.R.stats || {}); }
+  stats() { return Object.assign({ fps: Math.round(this._fps), gpu: this.gpu, width: this.W, height: this.H, objects: this._count(), quality: this.qualityInfo }, this.R && this.R.stats || {}); }
   _count() { let n = 0; this.scene.traverse(() => n++); return n - 1; }
   destroy() {
     this.stop(); if (this._ro) this._ro.disconnect(); if (this._io) this._io.disconnect(); if (this._onWinResize) window.removeEventListener('resize', this._onWinResize);
